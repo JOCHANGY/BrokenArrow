@@ -18,6 +18,7 @@ Core\RXPAdapter.lua
 Core\PrereqAuditor.lua
 Core\RouteOptimizer.lua
 Core\SyncEngine.lua
+Core\RewardAdvisor.lua
 Core\Automation.lua
 Core\SlashCommands.lua
 

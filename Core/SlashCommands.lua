@@ -16,6 +16,7 @@ local function PrintHelp()
     DEFAULT_CHAT_FRAME:AddMessage("  |cfff6e05e/ra prereqs|r — Open Missing Prerequisite Auditor")
     DEFAULT_CHAT_FRAME:AddMessage("  |cfff6e05e/ra clearcatchup|r — Clear temporary Catch-Up route")
     DEFAULT_CHAT_FRAME:AddMessage("  |cfff6e05e/ra arrow|r — Toggle directional 3D arrow")
+    DEFAULT_CHAT_FRAME:AddMessage("  |cfff6e05e/ra auto|r — Toggle QoL automation (|cff94a3b8on|off|guide|all|upgrade|vendor|manual|flight|r)")
     DEFAULT_CHAT_FRAME:AddMessage("  |cfff6e05e/ra rxp|r — Toggle native RestedXP UI visibility")
     DEFAULT_CHAT_FRAME:AddMessage("  |cfff6e05e/ra settings|r — Open Settings window")
     DEFAULT_CHAT_FRAME:AddMessage("  |cfff6e05e/ra reset|r — Reset progress & skipped quests for current guide")
@@ -92,6 +93,41 @@ local function HandleCommand(msg)
         RA.db.profile.arrow.enabled = not RA.db.profile.arrow.enabled
         if RA.GuideArrow then RA.GuideArrow:Refresh() end
         RA:Print("3D Arrow " .. (RA.db.profile.arrow.enabled and "enabled." or "disabled."))
+    elseif cmd == "auto" or cmd == "automation" then
+        local a = RA.db.profile.automation
+        local sub = arg:lower()
+        if sub == "" or sub == "toggle" then
+            a.enabled = not a.enabled
+            RA:Print("QoL Automation " .. (a.enabled and "|cff4ade80enabled|r." or "|cfff87171disabled|r."))
+        elseif sub == "on" or sub == "enable" then
+            a.enabled = true
+            RA:Print("QoL Automation |cff4ade80enabled|r.")
+        elseif sub == "off" or sub == "disable" then
+            a.enabled = false
+            RA:Print("QoL Automation |cfff87171disabled|r.")
+        elseif sub == "all" or sub == "guide" then
+            a.questScope = sub
+            RA:Print("Automation quest scope: |cff4fd1c5" .. (sub == "all" and "All NPC Quests" or "Guide / Batch Only") .. "|r.")
+        elseif sub == "upgrade" or sub == "auto" then
+            a.rewardMode = "upgrade_then_vendor"
+            RA:Print("Reward auto-pick: |cff4ade80Best Upgrade -> Highest Sell Value|r.")
+        elseif sub == "upgradeonly" then
+            a.rewardMode = "upgrade_only"
+            RA:Print("Reward auto-pick: |cff4ade80Upgrade Only (pause if none)|r.")
+        elseif sub == "vendor" or sub == "sell" or sub == "gold" then
+            a.rewardMode = "vendor"
+            RA:Print("Reward auto-pick: |cfff6e05eHighest Vendor Sell Value|r.")
+        elseif sub == "manual" then
+            a.rewardMode = "manual"
+            RA:Print("Reward auto-pick: |cff94a3b8Manual (highlight only)|r.")
+        elseif sub == "flight" or sub == "fly" then
+            a.autoTakeFlight = not a.autoTakeFlight
+            RA:Print("Auto flight path " .. (a.autoTakeFlight and "|cff4ade80enabled|r." or "|cfff87171disabled|r."))
+        else
+            RA:Print(("Automation: %s | scope=%s | rewards=%s | compareBags=%s | autoFly=%s"):format(
+                a.enabled and "ON" or "OFF", tostring(a.questScope), tostring(a.rewardMode),
+                tostring(a.compareBags), tostring(a.autoTakeFlight)))
+        end
     elseif cmd == "lock" then
         local locked = not RA.db.profile.general.locked
         RA.db.profile.general.locked = locked
