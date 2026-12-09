@@ -63,6 +63,12 @@ local PROFILE_DEFAULTS = {
         zoneIncludeProfessions = false,
         zoneIncludeDungeonQuests = false,
         zoneIncludeEvents = false,
+        hearthAwareRouting = true,
+        multiSpawnGTSP = true,
+        useExactSmallDP = true,
+        xpEfficiencyMode = "tag",     -- "off" | "tag" | "filter"
+        xpMinRatio = 0.40,
+        questLogReserveSlots = 4,
     },
     arrow = {
         enabled = true,

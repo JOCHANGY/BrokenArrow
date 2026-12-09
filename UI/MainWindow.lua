@@ -288,6 +288,15 @@ function MW:Initialize()
                     if sum.totalDistance and sum.totalDistance > 0 then
                         tip:AddLine("Loop distance: ~" .. RA.TextFormatter:FormatDistance(sum.totalDistance), 0.29, 0.87, 0.50)
                     end
+                    if sum.hearthReturnReady then
+                        tip:AddLine("Hearthstone ready — sweeping outward", 0.31, 0.82, 0.77)
+                    end
+                    if sum.questLogTight then
+                        tip:AddLine(string.format("Quest log nearly full (%d free) — prioritizing turn-ins", sum.freeLogSlots or 0), 0.98, 0.80, 0.22)
+                    end
+                    if (sum.gtspRelocatedCount or 0) > 0 then
+                        tip:AddLine(string.format("GTSP shifted %d objective camp(s) to overlap route", sum.gtspRelocatedCount), 0.58, 0.65, 0.75)
+                    end
                 end
                 tip:AddLine("Click to toggle Zone Auto / Quest Log (/ra source)", 0.96, 0.88, 0.37)
                 return
@@ -305,6 +314,15 @@ function MW:Initialize()
                     end
                     if sum.totalDistance and sum.totalDistance > 0 then
                         tip:AddLine("Loop distance: ~" .. RA.TextFormatter:FormatDistance(sum.totalDistance), 0.29, 0.87, 0.50)
+                    end
+                    if sum.hearthReturnReady then
+                        tip:AddLine("Hearthstone ready — sweeping outward", 0.31, 0.82, 0.77)
+                    end
+                    if sum.questLogTight then
+                        tip:AddLine(string.format("Quest log nearly full (%d free) — prioritizing turn-ins", sum.freeLogSlots or 0), 0.98, 0.80, 0.22)
+                    end
+                    if (sum.gtspRelocatedCount or 0) > 0 then
+                        tip:AddLine(string.format("GTSP shifted %d objective camp(s) to overlap route", sum.gtspRelocatedCount), 0.58, 0.65, 0.75)
                     end
                 end
                 tip:AddLine("Guide frontier: RXP Step #" .. tostring(RA.SyncEngine:GetCurrentStepIndex()), 0.52, 0.60, 0.70)

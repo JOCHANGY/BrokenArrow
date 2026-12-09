@@ -229,6 +229,36 @@ local function BuildRoutingPane(pane)
         function(v) r.zoneMaxLevelAbove = math.floor(v + 0.5); RA:RequestRefresh("SETTINGS", true) end)
     slMaxLvl:SetPoint("LEFT", slHyst, "RIGHT", 20, 0)
     slMaxLvl:SetWidth(195)
+
+    y = SectionHeader(pane, "Advanced TSP Optimizer", y - 38)
+    AddCB("Hearthstone-aware outward loop", "hearthAwareRouting", 4, 0)
+    AddCB("Multi-spawn overlap (GTSP)", "multiSpawnGTSP", 214, 21)
+    AddCB("Exact optimal solver (<= 10 stops)", "useExactSmallDP", 4, 0)
+
+    local xpOrder = { "tag", "filter", "off" }
+    local xpLabels = {
+        tag = "Zone XP/min: Tag",
+        filter = "Zone XP/min: Filter",
+        off = "Zone XP/min: Off",
+    }
+    local xpBtn = T:CreateButton(pane, xpLabels[r.xpEfficiencyMode or "tag"] or xpLabels.tag, 196, 20, {
+        fontSize = 9,
+        tooltip = "In Dynamic Zone mode, compare far pickups (420+ yd detour) against the median quest XP/min (including 2-step chain value).",
+        onClick = function(self)
+            local cur = r.xpEfficiencyMode or "tag"
+            local nextMode = "tag"
+            for i = 1, #xpOrder do
+                if xpOrder[i] == cur then
+                    nextMode = xpOrder[(i % #xpOrder) + 1]
+                    break
+                end
+            end
+            r.xpEfficiencyMode = nextMode
+            self:SetLabel(xpLabels[nextMode])
+            RA:RequestRefresh("SETTINGS", true)
+        end,
+    })
+    xpBtn:SetPoint("TOPLEFT", 214, y + 1)
 end
 
 local function BuildSyncPane(pane)
@@ -539,7 +569,7 @@ local function EnsureFrame()
     frameSeq = frameSeq + 1
     local fName = frameSeq == 1 and "RestedArrowSettingsFrame" or ("RestedArrowSettingsFrame" .. frameSeq)
     frame = T:CreatePanel(fName, UIParent, T.Colors.bgPopup, T.Colors.borderAccent)
-    frame:SetSize(560, 468)
+    frame:SetSize(560, 528)
     frame:SetPoint("CENTER", UIParent, "CENTER", 0, 20)
     frame:SetFrameStrata("DIALOG")
     frame:SetClampedToScreen(true)

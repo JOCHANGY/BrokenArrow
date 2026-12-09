@@ -12,12 +12,14 @@ local areaToUiMap
 local legacyZoneDB
 local legacyZoneDBChecked = false
 local dungeonZones
+local questXPDB
 local available = false
 
 -- Soft per-quest memo so hot loops stay O(1)
 local infoCache = {}
 local starterCache = {}
 local objectiveCache = {}
+local objectiveClustersCache = {}
 local zoneIndex = {}        -- [uiMapID] = { qid1, qid2, ... }
 local zoneIndexReady = false
 local zoneIndexBuilding = false
@@ -86,6 +88,10 @@ function QDB:Initialize()
                 elseif type(zoneDB.dungeons) == "table" then
                     dungeonZones = zoneDB.dungeons
                 end
+            end
+            local okXP, qxp = pcall(libQDB.Support.Get, "QuestXP")
+            if okXP and type(qxp) == "table" and type(qxp.db) == "table" then
+                questXPDB = qxp.db
             end
         end
         RA:Debug("QuestDBBridge connected to LibQuestieDB (%s)", tostring(libQDB.readMode or "unknown"))
@@ -581,6 +587,7 @@ local function ResolveObjectiveRaw(self, questId)
                         entries[#entries + 1] = {
                             kind = "npc",
                             id = npcId,
+                            npcIds = { [npcId] = true },
                             targetName = nm,
                             text = type(row[2]) == "string" and row[2] or nm,
                             spawnSets = { spawns },
@@ -616,13 +623,16 @@ local function ResolveObjectiveRaw(self, questId)
                     local spawnSets = {}
                     local targetName = nil
                     local npcDrops = SafeGet(itemEntity, itemId, "npcDrops")
+                    local npcIds = {}
                     if type(npcDrops) == "table" and npcEntity then
                         for i = 1, math.min(4, #npcDrops) do
-                            local sp = SafeGet(npcEntity, npcDrops[i], "spawns")
+                            local nid = npcDrops[i]
+                            local sp = SafeGet(npcEntity, nid, "spawns")
                             if type(sp) == "table" then
                                 spawnSets[#spawnSets + 1] = sp
+                                npcIds[nid] = true
                                 if not targetName then
-                                    targetName = SafeGet(npcEntity, npcDrops[i], "name")
+                                    targetName = SafeGet(npcEntity, nid, "name")
                                 end
                             end
                         end
@@ -656,6 +666,7 @@ local function ResolveObjectiveRaw(self, questId)
                         entries[#entries + 1] = {
                             kind = "item",
                             id = itemId,
+                            npcIds = npcIds,
                             targetName = targetName,
                             text = type(row[2]) == "string" and row[2] or itemName,
                             spawnSets = spawnSets,
@@ -669,13 +680,16 @@ local function ResolveObjectiveRaw(self, questId)
             for _, row in ipairs(objs[5]) do
                 if type(row) == "table" and type(row[1]) == "table" then
                     local spawnSets = {}
+                    local npcIds = {}
                     local targetName = nil
                     for i = 1, math.min(4, #row[1]) do
-                        local sp = SafeGet(npcEntity, row[1][i], "spawns")
+                        local nid = row[1][i]
+                        local sp = SafeGet(npcEntity, nid, "spawns")
                         if type(sp) == "table" then
                             spawnSets[#spawnSets + 1] = sp
+                            npcIds[nid] = true
                             if not targetName then
-                                targetName = SafeGet(npcEntity, row[1][i], "name")
+                                targetName = SafeGet(npcEntity, nid, "name")
                             end
                         end
                     end
@@ -683,6 +697,7 @@ local function ResolveObjectiveRaw(self, questId)
                         entries[#entries + 1] = {
                             kind = "npc",
                             id = row[2] or row[1][1],
+                            npcIds = npcIds,
                             targetName = targetName,
                             text = type(row[3]) == "string" and row[3] or targetName,
                             spawnSets = spawnSets,
@@ -746,6 +761,230 @@ function QDB:GetObjectiveLocations(questId, preferMapID, refX, refY)
         end
     end
     return #out > 0 and out or nil
+end
+
+--------------------------------------------------------------------------------
+-- Multi-spawn density clusters per objective (for Generalized TSP camp selection)
+--------------------------------------------------------------------------------
+
+local function ClusterMapPoints(points, radiusPct, maxClusters)
+    local rSq = radiusPct * radiusPct
+    local clusters = {}
+    for i = 1, #points do
+        local pt = points[i]
+        local px, py = pt[1], pt[2]
+        local best, bestDSq = nil, nil
+        for c = 1, #clusters do
+            local cl = clusters[c]
+            local dx = cl.x - px
+            local dy = cl.y - py
+            local dSq = dx * dx + dy * dy
+            if dSq <= rSq and (not bestDSq or dSq < bestDSq) then
+                bestDSq = dSq
+                best = cl
+            end
+        end
+        if best then
+            local n = best.count + 1
+            best.x = (best.x * best.count + px) / n
+            best.y = (best.y * best.count + py) / n
+            best.count = n
+        else
+            clusters[#clusters + 1] = { x = px, y = py, count = 1 }
+        end
+    end
+    table.sort(clusters, function(a, b)
+        if a.count ~= b.count then return a.count > b.count end
+        if a.x ~= b.x then return a.x < b.x end
+        return a.y < b.y
+    end)
+    if #clusters > maxClusters then
+        for i = maxClusters + 1, #clusters do
+            clusters[i] = nil
+        end
+    end
+    return clusters
+end
+
+function QDB:GetObjectiveCandidateClusters(questId, preferMapID, maxClusters, clusterRadiusPct)
+    questId = tonumber(questId)
+    if not questId or questId <= 0 or not self:IsAvailable() then return nil end
+    maxClusters = maxClusters or 5
+    clusterRadiusPct = clusterRadiusPct or 6.5
+
+    local cacheKey = tostring(questId) .. ":" .. tostring(preferMapID or 0) .. ":" .. tostring(maxClusters)
+    local cached = objectiveClustersCache[cacheKey]
+    if cached ~= nil then
+        return cached ~= false and cached or nil
+    end
+
+    local raw = ResolveObjectiveRaw(self, questId)
+    if not raw then
+        objectiveClustersCache[cacheKey] = false
+        return nil
+    end
+
+    local out = {}
+    for i = 1, #raw do
+        local r = raw[i]
+        local ptsByMap = {}
+        local countByMap = {}
+        for s = 1, #r.spawnSets do
+            local sp = r.spawnSets[s]
+            if type(sp) == "table" then
+                for areaId, coords in pairs(sp) do
+                    local mapId = self:AreaToUiMapID(areaId)
+                    if mapId and type(coords) == "table" then
+                        local bucket = ptsByMap[mapId]
+                        if not bucket then
+                            bucket = {}
+                            ptsByMap[mapId] = bucket
+                            countByMap[mapId] = 0
+                        end
+                        for ci = 1, math.min(60, #coords) do
+                            local c = coords[ci]
+                            local cx = type(c) == "table" and tonumber(c[1]) or nil
+                            local cy = type(c) == "table" and tonumber(c[2]) or nil
+                            if cx and cy and cx >= 0 and cx <= 100 and cy >= 0 and cy <= 100 then
+                                local n = countByMap[mapId] + 1
+                                bucket[n] = { cx, cy }
+                                countByMap[mapId] = n
+                            end
+                        end
+                    end
+                end
+            end
+        end
+
+        local chosenMap = (preferMapID and countByMap[preferMapID] and countByMap[preferMapID] > 0) and preferMapID or nil
+        if not chosenMap then
+            local bestCnt = 0
+            for mapId, cnt in pairs(countByMap) do
+                if cnt > bestCnt then
+                    bestCnt = cnt
+                    chosenMap = mapId
+                end
+            end
+        end
+
+        if chosenMap and ptsByMap[chosenMap] then
+            local cls = ClusterMapPoints(ptsByMap[chosenMap], clusterRadiusPct, maxClusters)
+            local list = {}
+            for ci = 1, #cls do
+                list[ci] = {
+                    mapID = chosenMap,
+                    x = cls[ci].x,
+                    y = cls[ci].y,
+                    count = cls[ci].count,
+                }
+            end
+            if #list > 0 then
+                out[#out + 1] = {
+                    kind = r.kind,
+                    id = r.id,
+                    npcIds = r.npcIds,
+                    targetName = r.targetName,
+                    text = r.text,
+                    mapID = chosenMap,
+                    clusters = list,
+                }
+            end
+        end
+    end
+
+    objectiveClustersCache[cacheKey] = (#out > 0) and out or false
+    return #out > 0 and out or nil
+end
+
+--------------------------------------------------------------------------------
+-- Quest XP lookup & level-scaled chain value (for Orienteering XP/min scoring)
+--------------------------------------------------------------------------------
+
+local function EnsureQuestXPDB()
+    if questXPDB then return questXPDB end
+    if libQDB and libQDB.Support and type(libQDB.Support.Get) == "function" then
+        local ok, qxp = pcall(libQDB.Support.Get, "QuestXP")
+        if ok and type(qxp) == "table" and type(qxp.db) == "table" then
+            questXPDB = qxp.db
+            return questXPDB
+        end
+    end
+    if _G.QuestieLoader and type(_G.QuestieLoader.ImportModule) == "function" then
+        local ok, qxp = pcall(_G.QuestieLoader.ImportModule, _G.QuestieLoader, "QuestXP")
+        if ok and type(qxp) == "table" and type(qxp.db) == "table" then
+            questXPDB = qxp.db
+            return questXPDB
+        end
+    end
+    return nil
+end
+
+function QDB:GetQuestXP(questId)
+    questId = tonumber(questId)
+    if not questId or questId <= 0 then return nil, nil end
+    local db = EnsureQuestXPDB()
+    if not db then return nil, nil end
+    local entry = db[questId]
+    if type(entry) == "table" then
+        local qLvl = tonumber(entry[1])
+        local xp = tonumber(entry[2])
+        if xp and xp > 0 then
+            return xp, (qLvl and qLvl > 0) and qLvl or nil
+        end
+    elseif type(entry) == "number" and entry > 0 then
+        return entry, self:GetQuestLevel(questId)
+    end
+    return nil, nil
+end
+
+function QDB:GetScaledQuestXP(questId, playerLevel)
+    local baseXP, xpLevel = self:GetQuestXP(questId)
+    if not baseXP then return nil end
+    playerLevel = playerLevel or (UnitLevel and UnitLevel("player")) or 1
+    local qLevel = xpLevel or self:GetQuestLevel(questId) or playerLevel
+    local over = playerLevel - qLevel
+    local mult = 1.0
+    if over >= 10 then
+        mult = 0.10
+    elseif over == 9 then
+        mult = 0.20
+    elseif over == 8 then
+        mult = 0.40
+    elseif over == 7 then
+        mult = 0.60
+    elseif over == 6 then
+        mult = 0.80
+    end
+    return math.floor(baseXP * mult + 0.5)
+end
+
+function QDB:GetChainXPValue(questId, playerLevel, maxDepth, decay)
+    local rootXP = self:GetScaledQuestXP(questId, playerLevel)
+    if not rootXP then return nil end
+    maxDepth = maxDepth or 2
+    decay = decay or 0.45
+
+    local total = rootXP
+    local visited = { [questId] = true }
+    local curId = questId
+    local factor = decay
+    local QS = RA.QuestState
+
+    for _ = 1, maxDepth do
+        local nextId = self:GetNextQuestInChain(curId)
+        if not nextId or visited[nextId] or (QS and QS:IsCompleted(nextId)) then
+            break
+        end
+        visited[nextId] = true
+        local nXP = self:GetScaledQuestXP(nextId, playerLevel)
+        if nXP and nXP > 0 then
+            total = total + nXP * factor
+        end
+        curId = nextId
+        factor = factor * decay
+    end
+
+    return math.floor(total + 0.5), rootXP
 end
 
 --------------------------------------------------------------------------------
@@ -932,6 +1171,7 @@ function QDB:ClearCache()
     wipe(infoCache)
     wipe(starterCache)
     wipe(objectiveCache)
+    wipe(objectiveClustersCache)
     wipe(zoneIndex)
     zoneIndexReady = false
     zoneIndexBuilding = false

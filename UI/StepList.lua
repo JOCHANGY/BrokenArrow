@@ -355,7 +355,10 @@ local function RenderSegment(parent, width, yOffset, stepObj, seg, segState, isA
         metaStr = "|cff38bdf8LOG|r"
     elseif segState and segState.questLevel and (seg.kind == "ACCEPT" or seg.kind == "TURNIN") then
         local hex = TF:FormatDifficultyHex(segState.difficulty)
-        metaStr = ("|c%s[%d]|r"):format(hex, segState.questLevel)
+        local lowTag = segState.lowEfficiency and "|cfff59e0bLOW XP|r " or ""
+        metaStr = lowTag .. ("|c%s[%d]|r"):format(hex, segState.questLevel)
+    elseif segState and segState.lowEfficiency then
+        metaStr = "|cfff59e0bLOW XP|r"
     end
     T:SetFont(row.meta, 9)
     row.meta:SetText(metaStr)
@@ -431,6 +434,18 @@ local function RenderSegment(parent, width, yOffset, stepObj, seg, segState, isA
             tip:AddLine("This quest is not currently in your quest log.", 0.65, 0.72, 0.80, true)
         elseif segState and segState.lockedLevel then
             tip:AddLine(("Requires player level %d."):format(segState.lockedLevel), 0.97, 0.44, 0.44, true)
+        end
+        if segState and segState.xpValue and segState.xpPerMin then
+            local xpLine = string.format("Est. value: ~%d XP (~%d XP/min, +%d yd detour)",
+                segState.xpValue, segState.xpPerMin, segState.detourYards or 0)
+            if segState.lowEfficiency then
+                tip:AddLine(xpLine .. " — Low XP outlier", 0.96, 0.62, 0.04, true)
+            else
+                tip:AddLine(xpLine, 0.65, 0.72, 0.80, true)
+            end
+        end
+        if taskMeta and taskMeta.gtspRelocated then
+            tip:AddLine("Camp optimized to overlap route (GTSP)", 0.31, 0.82, 0.77, true)
         end
         local wp = (taskMeta and taskMeta.waypoint) or seg.waypoint or stepObj.primaryWaypoint
         if wp and wp.x and wp.y then
