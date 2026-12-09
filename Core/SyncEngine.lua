@@ -3,6 +3,9 @@ local _, RA = ...
 RA.SyncEngine = {}
 local Engine = RA.SyncEngine
 
+Engine.AUTO_ZONE_KEY = "__AUTO_ZONE__"
+Engine.QUEST_LOG_KEY = "__QUEST_LOG__"
+
 local activeGuide = nil
 local currentStepIndex = 1
 local stepStates = {}       -- [stepIndex] = { status, reason, segStates, completedCount, totalActionable, ... }
@@ -113,12 +116,187 @@ function Engine:SetBrowsing(flag)
     RA.charDB.browsingByGuide[activeGuide.key] = flag and true or false
 end
 
+local function SameWaypointPos(a, b)
+    if not a or not b then return false end
+    if a == b then return true end
+    return a.mapID == b.mapID
+        and math.abs((a.x or 0) - (b.x or 0)) < 0.05
+        and math.abs((a.y or 0) - (b.y or 0)) < 0.05
+end
+
+local function PruneStaleFocusWaypoint(route, reason)
+    if not (focusWaypointOverride and route) then return end
+    if reason ~= "QUEST_ACCEPTED" and reason ~= "QUEST_TURNED_IN" and reason ~= "QUEST_LOG_UPDATE" and reason ~= "BAG_UPDATE_DELAYED" and reason ~= "ZONE_CHANGED_NEW_AREA" then
+        return
+    end
+    local lists = { route.stops or {}, route.queued or {} }
+    for li = 1, 2 do
+        for si = 1, #lists[li] do
+            local st = lists[li][si]
+            if SameWaypointPos(st.primaryWaypoint, focusWaypointOverride) then
+                return
+            end
+            for ti = 1, #(st.taskMeta or {}) do
+                local tw = st.taskMeta[ti] and st.taskMeta[ti].waypoint
+                if SameWaypointPos(tw, focusWaypointOverride) then
+                    return
+                end
+            end
+        end
+    end
+    focusWaypointOverride = nil
+end
+
+local function MakeStandaloneGuide(mode)
+    local isZone = (mode == "zone")
+    local name = isZone and "Auto Zone Router" or "Quest Log Router"
+    if isZone and C_Map and C_Map.GetBestMapForUnit and C_Map.GetMapInfo then
+        local mapID = RA:SafeNum(C_Map.GetBestMapForUnit("player"))
+        local mi = mapID and C_Map.GetMapInfo(mapID)
+        if mi and mi.name and mi.name ~= "" then
+            name = "Auto: " .. mi.name
+        end
+    end
+    return {
+        key = isZone and Engine.AUTO_ZONE_KEY or Engine.QUEST_LOG_KEY,
+        isStandalone = true,
+        standaloneMode = isZone and "zone" or "questlog",
+        name = name,
+        group = isZone and "Standalone (QuestieDB)" or "Standalone (Quest Log)",
+        category = "Dynamic",
+        steps = {},
+        labels = {},
+        questIds = {},
+        questSet = {},
+        acceptStepByQuest = {},
+        turninStepByQuest = {},
+        completeStepsByQuest = {},
+        requiredItems = {},
+    }
+end
+
+function Engine:IsStandaloneMode()
+    return activeGuide ~= nil and activeGuide.isStandalone == true
+end
+
+function Engine:GetStandaloneMode()
+    return self:IsStandaloneMode() and activeGuide.standaloneMode or nil
+end
+
+function Engine:GetGuideSource()
+    local src = RA.db and RA.db.profile and RA.db.profile.routing and RA.db.profile.routing.guideSource
+    if src == "rxp" or src == "zone" or src == "questlog" then
+        return src
+    end
+    return "auto"
+end
+
+function Engine:LoadStandaloneMode(mode, opts)
+    opts = opts or {}
+    local normMode = (mode == "questlog" or mode == "log") and "questlog" or "zone"
+    activeGuide = MakeStandaloneGuide(normMode)
+    currentStepIndex = 1
+    if RA.charDB then
+        RA.charDB.activeGuideKey = activeGuide.key
+        RA.charDB.browsingByGuide[activeGuide.key] = false
+    end
+    focusWaypointOverride = nil
+    activeRoute = nil
+    wipe(loopWaypointIndex)
+    if RA.RouteOptimizer then RA.RouteOptimizer:ResetSession() end
+    self:EvaluateActiveGuide("LOAD_STANDALONE")
+    RA:RequestRefresh("LOAD_STANDALONE", true)
+    if opts.announce then
+        if normMode == "zone" then
+            local suffix = RA.QuestDBBridge:IsAvailable() and " (QuestieDB + Quest Log)" or " (Quest Log fallback — enable QuestieDB for zone pickups)"
+            RA:Print("Loaded |cff4fd1c5Dynamic Zone Auto-Router|r" .. suffix .. ".")
+        else
+            RA:Print("Loaded |cff4fd1c5Quest Log Router|r (optimizing active quests only).")
+        end
+    end
+    return true
+end
+
+function Engine:SetGuideSource(src, announce)
+    if not (RA.db and RA.db.profile and RA.db.profile.routing) then return end
+    src = (src == "rxp" or src == "zone" or src == "questlog") and src or "auto"
+    RA.db.profile.routing.guideSource = src
+
+    if src == "zone" then
+        self:LoadStandaloneMode("zone", { announce = announce })
+    elseif src == "questlog" then
+        self:LoadStandaloneMode("questlog", { announce = announce })
+    elseif src == "rxp" then
+        local count = RA.RXPAdapter and RA.RXPAdapter:GetGuideCount() or 0
+        if count > 0 then
+            if self:IsStandaloneMode() or not activeGuide then
+                local best = self:FindBestRecommendedGuide()
+                if best then
+                    self:LoadGuide(best.meta.key, { smartSync = true, announce = announce, showPrompts = false })
+                end
+            elseif announce then
+                RA:Print("Guide source set to |cff4fd1c5RestedXP|r.")
+            end
+        elseif announce then
+            RA:Print("No RestedXP guides loaded — keeping standalone routing active until RXPGuides is enabled.")
+            if not activeGuide then
+                self:LoadStandaloneMode(RA.QuestDBBridge:IsAvailable() and "zone" or "questlog", { announce = false })
+            end
+        end
+    else -- "auto"
+        local count = RA.RXPAdapter and RA.RXPAdapter:GetGuideCount() or 0
+        if count > 0 then
+            if not activeGuide or self:IsStandaloneMode() then
+                local best = self:FindBestRecommendedGuide()
+                if best then
+                    self:LoadGuide(best.meta.key, { smartSync = true, announce = announce, showPrompts = false })
+                    return
+                end
+            end
+            if announce then RA:Print("Guide source: |cff4fd1c5Auto|r (using RestedXP).") end
+        else
+            local mode = RA.QuestDBBridge:IsAvailable() and "zone" or "questlog"
+            self:LoadStandaloneMode(mode, { announce = announce })
+        end
+    end
+end
+
+function Engine:CycleRouteFocus(delta)
+    local stops = self:GetRouteStops()
+    local wpStops = {}
+    for i = 1, #stops do
+        if stops[i].primaryWaypoint then
+            wpStops[#wpStops + 1] = stops[i]
+        end
+    end
+    if #wpStops == 0 then return end
+    local curPos = 1
+    if focusWaypointOverride then
+        for i = 1, #wpStops do
+            if SameWaypointPos(wpStops[i].primaryWaypoint, focusWaypointOverride) then
+                curPos = i
+                break
+            end
+        end
+    end
+    local nextPos = ((curPos - 1 + delta) % #wpStops) + 1
+    if nextPos == 1 then
+        self:SetFocusWaypoint(nil)
+    else
+        self:SetFocusWaypoint(wpStops[nextPos].primaryWaypoint)
+    end
+end
+
 function Engine:GetRouteMode()
+    if self:IsStandaloneMode() then return "smart" end
     local mode = RA.db and RA.db.profile and RA.db.profile.routing and RA.db.profile.routing.mode
     return (mode == "sequential") and "sequential" or "smart"
 end
 
 function Engine:IsSmartRouteActive()
+    if self:IsStandaloneMode() then
+        return activeRoute ~= nil and activeRoute.stops ~= nil and #activeRoute.stops > 0
+    end
     if self:GetRouteMode() ~= "smart" then return false end
     if self:IsBrowsing() then return false end
     if self:GetActiveCatchUpStep() then return false end
@@ -138,6 +316,10 @@ function Engine:SetRouteMode(mode)
 end
 
 function Engine:ToggleRouteMode()
+    if self:IsStandaloneMode() then
+        RA:Print("Standalone mode always uses |cff4fd1c5Smart Batch|r routing. Use |cfff6e05e/ra source zone|r or |cfff6e05e/ra source questlog|r to switch.")
+        return
+    end
     local nextMode = self:GetRouteMode() == "smart" and "sequential" or "smart"
     self:SetRouteMode(nextMode)
     if nextMode == "smart" then
@@ -223,8 +405,10 @@ function Engine:DeferRouteStop(stopObj)
 end
 
 function Engine:CheckPlayerMovedForReroute()
-    if not (activeGuide and activeGuide.steps and RA.RouteOptimizer) then return end
-    if self:GetRouteMode() ~= "smart" or self:IsBrowsing() or self:GetActiveCatchUpStep() then return end
+    if not (activeGuide and RA.RouteOptimizer) then return end
+    if not self:IsStandaloneMode() and (not activeGuide.steps or self:GetRouteMode() ~= "smart" or self:IsBrowsing() or self:GetActiveCatchUpStep()) then
+        return
+    end
     local threshold = (RA.db and RA.db.profile and RA.db.profile.routing and RA.db.profile.routing.rerouteMoveDistance) or 60
     if not RA.RouteOptimizer:HasPlayerMovedEnough(threshold) then return end
 
@@ -236,7 +420,12 @@ function Engine:CheckPlayerMovedForReroute()
         prevSig = table.concat(p, ">>")
     end
 
-    local newRoute = RA.RouteOptimizer:BuildOptimalRoute(activeGuide, stepStates, currentStepIndex, "MOVED")
+    local newRoute
+    if self:IsStandaloneMode() then
+        newRoute = RA.RouteOptimizer:BuildStandaloneRoute(activeGuide.standaloneMode, "MOVED")
+    else
+        newRoute = RA.RouteOptimizer:BuildOptimalRoute(activeGuide, stepStates, currentStepIndex, "MOVED")
+    end
     activeRoute = newRoute
 
     local newKey = newRoute and newRoute.stops and newRoute.stops[1] and newRoute.stops[1].stopKey
@@ -354,7 +543,7 @@ function Engine:ToggleManualStepComplete(stepIndex)
         for i = 1, #stop.segments do
             local seg = stop.segments[i]
             local meta = stop.taskMeta and stop.taskMeta[i]
-            if meta and meta.isExtraLog then
+            if meta and (meta.isExtraLog or meta.isDynamicZone) then
                 if RA.RouteOptimizer and meta.taskKey then
                     RA.RouteOptimizer:DeferTask(meta.taskKey)
                 end
@@ -938,12 +1127,37 @@ end
 -- Identify low-level (gray and green) skippable quests ahead, respecting chain prerequisites!
 function Engine:CollectLowQuests(normGuide, fromStep)
     local gray, green = {}, {}
-    if not normGuide or not normGuide.steps then return gray, green end
+    if not normGuide then return gray, green end
 
     local cfg = RA.db.profile.sync
     local QS = RA.QuestState
     local QDB = RA.QuestDBBridge
     local seen = {}
+
+    -- In standalone mode, scan active incomplete quests in the player's quest log
+    if normGuide.isStandalone then
+        local logList = QS:GetActiveQuestLogList() or {}
+        for i = 1, #logList do
+            local q = logList[i]
+            local qid = q.questId
+            if qid and not q.ready and not self:IsQuestSkipped(qid) and not (RA.charDB.keptQuests and RA.charDB.keptQuests[qid]) then
+                local keep = false
+                if cfg.lowQuestKeepClass and QDB:IsClassQuest(qid) then keep = true end
+                if not keep and cfg.lowQuestKeepDungeon and QDB:IsDungeonQuest(qid) then keep = true end
+                if not keep then
+                    local diff, qLvl = QS:GetQuestDifficulty(qid)
+                    if diff == "gray" then
+                        gray[#gray + 1] = { questId = qid, name = q.title, level = qLvl or q.level, stepIndex = 0 }
+                    elseif diff == "green" then
+                        green[#green + 1] = { questId = qid, name = q.title, level = qLvl or q.level, stepIndex = 0 }
+                    end
+                end
+            end
+        end
+        return gray, green
+    end
+
+    if not normGuide.steps then return gray, green end
 
     for sIdx = math.max(1, fromStep or 1), #normGuide.steps do
         local st = normGuide.steps[sIdx]
@@ -1057,7 +1271,37 @@ local function PruneOrphanSteps(normGuide, states)
 end
 
 function Engine:EvaluateActiveGuide(reason)
-    if not activeGuide or not activeGuide.steps then
+    if not activeGuide then
+        wipe(stepStates)
+        wipe(stickyActive)
+        wipe(heldTurnIns)
+        activeAudit = nil
+        activeRoute = nil
+        lowQuestSummary = { gray = {}, green = {} }
+        return
+    end
+
+    -- Standalone Dynamic Zone / Quest Log routing (no RestedXP guide required)
+    if activeGuide.isStandalone then
+        wipe(stepStates)
+        wipe(stickyActive)
+        wipe(heldTurnIns)
+        activeAudit = nil
+        if RA.RouteOptimizer then
+            activeRoute = RA.RouteOptimizer:BuildStandaloneRoute(activeGuide.standaloneMode, reason)
+            if activeGuide.standaloneMode == "zone" and activeRoute.zoneName then
+                activeGuide.name = "Auto: " .. activeRoute.zoneName
+            end
+            PruneStaleFocusWaypoint(activeRoute, reason)
+        else
+            activeRoute = nil
+        end
+        local gray, green = self:CollectLowQuests(activeGuide, 1)
+        lowQuestSummary = { gray = gray, green = green }
+        return
+    end
+
+    if not activeGuide.steps then
         wipe(stepStates)
         wipe(stickyActive)
         wipe(heldTurnIns)
@@ -1169,33 +1413,7 @@ function Engine:EvaluateActiveGuide(reason)
             activeRoute = nil
         else
             activeRoute = RA.RouteOptimizer:BuildOptimalRoute(activeGuide, stepStates, currentStepIndex, reason)
-            -- Auto-clear a clicked focus waypoint if its quest/stop was just completed
-            if focusWaypointOverride and activeRoute and (reason == "QUEST_ACCEPTED" or reason == "QUEST_TURNED_IN" or reason == "QUEST_LOG_UPDATE" or reason == "BAG_UPDATE_DELAYED") then
-                local stillPresent = false
-                local checkLists = { activeRoute.stops or {}, activeRoute.queued or {} }
-                for li = 1, 2 do
-                    for si = 1, #checkLists[li] do
-                        local st = checkLists[li][si]
-                        local pw = st.primaryWaypoint
-                        if pw and (pw == focusWaypointOverride or (pw.mapID == focusWaypointOverride.mapID and math.abs((pw.x or 0) - (focusWaypointOverride.x or 0)) < 0.05 and math.abs((pw.y or 0) - (focusWaypointOverride.y or 0)) < 0.05)) then
-                            stillPresent = true
-                            break
-                        end
-                        for ti = 1, #(st.taskMeta or {}) do
-                            local tw = st.taskMeta[ti] and st.taskMeta[ti].waypoint
-                            if tw and (tw == focusWaypointOverride or (tw.mapID == focusWaypointOverride.mapID and math.abs((tw.x or 0) - (focusWaypointOverride.x or 0)) < 0.05 and math.abs((tw.y or 0) - (focusWaypointOverride.y or 0)) < 0.05)) then
-                                stillPresent = true
-                                break
-                            end
-                        end
-                        if stillPresent then break end
-                    end
-                    if stillPresent then break end
-                end
-                if not stillPresent then
-                    focusWaypointOverride = nil
-                end
-            end
+            PruneStaleFocusWaypoint(activeRoute, reason)
         end
     else
         activeRoute = nil
@@ -1204,6 +1422,20 @@ end
 
 -- Jump directly to the smartest frontier step in the active guide
 function Engine:SmartSyncCurrentGuide(announce, skipPrompts)
+    if self:IsStandaloneMode() then
+        focusWaypointOverride = nil
+        if RA.RouteOptimizer then RA.RouteOptimizer:ResetSession() end
+        self:EvaluateActiveGuide("SMART_SYNC")
+        if announce then
+            local nStops = activeRoute and activeRoute.stops and #activeRoute.stops or 0
+            local nQ = activeRoute and activeRoute.totalQuests or 0
+            RA:Print(("Refreshed |cff4fd1c5%s|r (%d %s, %d %s)."):format(
+                activeGuide.name,
+                nStops, RA.TextFormatter:Plural(nStops, "stop", "stops"),
+                nQ, RA.TextFormatter:Plural(nQ, "quest", "quests")))
+        end
+        return 1
+    end
     if not activeGuide or not activeGuide.steps or #activeGuide.steps == 0 then return 1 end
     self:SetBrowsing(false)
     focusWaypointOverride = nil
@@ -1279,7 +1511,21 @@ function Engine:SmartSyncCurrentGuide(announce, skipPrompts)
 end
 
 function Engine:GetGuideProgressStats()
-    if not activeGuide or not activeGuide.steps then
+    if not activeGuide then
+        return 0, 0, 0
+    end
+    if activeGuide.isStandalone then
+        if activeRoute and activeGuide.standaloneMode == "zone" and (activeRoute.zoneTotal or 0) > 0 then
+            local done = activeRoute.zoneCompleted or 0
+            local total = activeRoute.zoneTotal or 0
+            return done, total, math.floor((done / total) * 100 + 0.5)
+        end
+        local logTotal = activeRoute and activeRoute.logTotal or 0
+        local logReady = activeRoute and activeRoute.logReady or 0
+        local pct = logTotal > 0 and math.floor((logReady / logTotal) * 100 + 0.5) or 0
+        return logReady, logTotal, pct
+    end
+    if not activeGuide.steps then
         return 0, 0, 0
     end
     local total = #activeGuide.steps
@@ -1313,6 +1559,10 @@ function Engine:GoToStep(stepIndex, isManualBrowse)
 end
 
 function Engine:StepNext()
+    if self:IsStandaloneMode() then
+        self:CycleRouteFocus(1)
+        return
+    end
     if not activeGuide or not activeGuide.steps then return end
     local n = #activeGuide.steps
     if currentStepIndex < n then
@@ -1321,6 +1571,10 @@ function Engine:StepNext()
 end
 
 function Engine:StepPrev()
+    if self:IsStandaloneMode() then
+        self:CycleRouteFocus(-1)
+        return
+    end
     if not activeGuide or not activeGuide.steps then return end
     if currentStepIndex > 1 then
         self:GoToStep(currentStepIndex - 1, true)
@@ -1339,6 +1593,11 @@ end
 
 function Engine:LoadGuide(guideKey, opts)
     opts = opts or {}
+    if guideKey == self.AUTO_ZONE_KEY then
+        return self:LoadStandaloneMode("zone", opts)
+    elseif guideKey == self.QUEST_LOG_KEY then
+        return self:LoadStandaloneMode("questlog", opts)
+    end
     local norm = RA.RXPAdapter:GetGuide(guideKey)
     if not norm then
         RA:Print("Could not load guide: " .. tostring(guideKey))
@@ -1377,9 +1636,35 @@ function Engine:LoadGuide(guideKey, opts)
 end
 
 function Engine:OnGuidesAvailable()
+    local prefSource = self:GetGuideSource()
+    local hasRXPGuides = RA.RXPAdapter and RA.RXPAdapter:GetGuideCount() > 0
+    local hasQDB = RA.QuestDBBridge and RA.QuestDBBridge:IsAvailable()
+
+    if prefSource == "zone" then
+        self:LoadStandaloneMode("zone", { announce = false })
+        return
+    elseif prefSource == "questlog" then
+        self:LoadStandaloneMode("questlog", { announce = false })
+        return
+    end
+
     local savedKey = RA.charDB and RA.charDB.activeGuideKey
-    if savedKey and RA.RXPAdapter:GetMeta(savedKey) then
+    if savedKey == self.AUTO_ZONE_KEY then
+        self:LoadStandaloneMode("zone", { announce = false })
+        return
+    elseif savedKey == self.QUEST_LOG_KEY then
+        self:LoadStandaloneMode("questlog", { announce = false })
+        return
+    elseif savedKey and hasRXPGuides and RA.RXPAdapter:GetMeta(savedKey) then
         self:LoadGuide(savedKey, { smartSync = false, showPrompts = false })
+        return
+    end
+
+    -- No RestedXP guides installed/loaded -> seamlessly boot into standalone mode!
+    if not hasRXPGuides then
+        local mode = hasQDB and "zone" or "questlog"
+        self:LoadStandaloneMode(mode, { announce = true })
+        RA.charDB.welcomeShown = true
         return
     end
 

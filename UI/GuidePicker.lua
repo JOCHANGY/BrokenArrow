@@ -121,8 +121,8 @@ local function EnsurePickerFrame()
     if pickerFrame then return pickerFrame end
     local T = RA.Theme
     local f = T:CreatePanel("RestedArrowGuidePicker", UIParent, T.Colors.bgPopup, T.Colors.borderAccent)
-    f:SetSize(668, 490)
-    f:SetPoint("CENTER", UIParent, "CENTER", 0, 20)
+    f:SetSize(668, 540)
+    f:SetPoint("CENTER", UIParent, "CENTER", 0, 12)
     f:SetFrameStrata("DIALOG")
     f:SetClampedToScreen(true)
     f:EnableMouse(true)
@@ -165,20 +165,90 @@ local function EnsurePickerFrame()
     local quickBtn = T:CreateButton(hdr, "Quick Start Best Match", 148, 22, {
         primary = true,
         fontSize = 10,
-        tooltip = "Loads the top-ranked RestedXP chapter for your level, quest history & quest log and runs Smart Sync.",
+        tooltip = "Loads the top-ranked RestedXP chapter (or Dynamic Zone / Quest Log standalone router if RXPGuides is not installed).",
         onClick = function()
-            local best = RA.SyncEngine:FindBestRecommendedGuide()
-            if best then
-                RA.SyncEngine:LoadGuide(best.meta.key, { smartSync = true, announce = true, showPrompts = true })
-                f:Hide()
-            else
-                RA:Print("No matching guides found.")
+            if RA.RXPAdapter:GetGuideCount() > 0 then
+                local best = RA.SyncEngine:FindBestRecommendedGuide()
+                if best then
+                    RA.SyncEngine:LoadGuide(best.meta.key, { smartSync = true, announce = true, showPrompts = true })
+                    f:Hide()
+                    return
+                end
             end
+            local m = RA.QuestDBBridge:IsAvailable() and "zone" or "questlog"
+            RA.SyncEngine:SetGuideSource(m, true)
+            f:Hide()
         end,
     })
     quickBtn:SetPoint("RIGHT", close, "LEFT", -8, 0)
 
-    -- Category Tab Row
+    -- Standalone Modes Strip (always available — zero RestedXP dependency!)
+    local function MakeStandaloneCard(parent, titleTxt, pillTxt, descTxt, accentCol, onClick)
+        local card = CreateFrame("Button", nil, parent, RA:GetBackdropTemplate())
+        card:SetSize(315, 44)
+        T:ApplyBackdrop(card, T.Colors.bgCard, T.Colors.borderSoft)
+
+        local st = card:CreateTexture(nil, "ARTWORK")
+        st:SetWidth(3)
+        st:SetPoint("TOPLEFT", 1, -1)
+        st:SetPoint("BOTTOMLEFT", 1, 1)
+        st:SetColorTexture(accentCol[1], accentCol[2], accentCol[3], 1)
+
+        local nm = card:CreateFontString(nil, "OVERLAY")
+        T:SetFont(nm, 11)
+        nm:SetPoint("TOPLEFT", 10, -7)
+        nm:SetTextColor(T.Colors.text[1], T.Colors.text[2], T.Colors.text[3], 1)
+        nm:SetText(titleTxt)
+
+        local pill = card:CreateFontString(nil, "OVERLAY")
+        T:SetFont(pill, 8)
+        pill:SetPoint("TOPRIGHT", -8, -9)
+        pill:SetTextColor(accentCol[1], accentCol[2], accentCol[3], 1)
+        pill:SetText(pillTxt)
+        card.pill = pill
+
+        local ds = card:CreateFontString(nil, "OVERLAY")
+        T:SetFont(ds, 9)
+        ds:SetPoint("TOPLEFT", 10, -24)
+        ds:SetPoint("TOPRIGHT", -8, -24)
+        ds:SetJustifyH("LEFT")
+        ds:SetWordWrap(false)
+        ds:SetTextColor(T.Colors.textMuted[1], T.Colors.textMuted[2], T.Colors.textMuted[3], 1)
+        ds:SetText(descTxt)
+        card.desc = ds
+        card._accent = accentCol
+
+        card:SetScript("OnEnter", function(s)
+            s:SetBackdropColor(T.Colors.bgHover[1], T.Colors.bgHover[2], T.Colors.bgHover[3], 1)
+            s:SetBackdropBorderColor(accentCol[1], accentCol[2], accentCol[3], 1)
+        end)
+        card:SetScript("OnLeave", function(s)
+            local bg = s._isActive and T.Colors.bgCardActive or T.Colors.bgCard
+            local bd = s._isActive and accentCol or T.Colors.borderSoft
+            s:SetBackdropColor(bg[1], bg[2], bg[3], bg[4] or 1)
+            s:SetBackdropBorderColor(bd[1], bd[2], bd[3], bd[4] or 1)
+        end)
+        card:SetScript("OnClick", onClick)
+        return card
+    end
+
+    local zoneCard = MakeStandaloneCard(f, "Dynamic Zone Auto-Router", "NO RXP NEEDED",
+        "Auto-batches unlocked zone pickups (QuestieDB) + Quest Log", T.Colors.green, function()
+            RA.SyncEngine:SetGuideSource("zone", true)
+            f:Hide()
+        end)
+    zoneCard:SetPoint("TOPLEFT", 14, -44)
+    f.zoneCard = zoneCard
+
+    local logCard = MakeStandaloneCard(f, "Quest Log Only Router", "ZERO DEPS",
+        "Shortest-path arrow & map loop across your active Quest Log", T.Colors.cyan, function()
+            RA.SyncEngine:SetGuideSource("questlog", true)
+            f:Hide()
+        end)
+    logCard:SetPoint("LEFT", zoneCard, "RIGHT", 10, 0)
+    f.logCard = logCard
+
+    -- Category Tab Row (Optional RestedXP Guides)
     local tx = 14
     for i, cat in ipairs(CATEGORIES) do
         local tb = T:CreateButton(f, cat.label, 78, 22, {
@@ -190,7 +260,7 @@ local function EnsurePickerFrame()
         })
         local w = math.max(52, (tb.label:GetStringWidth() or 40) + 18)
         tb:SetWidth(w)
-        tb:SetPoint("TOPLEFT", tx, -44)
+        tb:SetPoint("TOPLEFT", tx, -98)
         tb._catId = cat.id
         tabButtons[i] = tb
         tx = tx + w + 5
@@ -199,7 +269,7 @@ local function EnsurePickerFrame()
     -- Search box + toggles row
     local searchBg = T:CreatePanel(nil, f, { 0.04, 0.06, 0.09, 1 }, T.Colors.borderSoft)
     searchBg:SetSize(250, 24)
-    searchBg:SetPoint("TOPLEFT", 14, -74)
+    searchBg:SetPoint("TOPLEFT", 14, -128)
 
     local eb = CreateFrame("EditBox", nil, searchBg)
     eb:SetPoint("TOPLEFT", 8, -2)
@@ -238,13 +308,13 @@ local function EnsurePickerFrame()
 
     local scanFS = f:CreateFontString(nil, "OVERLAY")
     T:SetFont(scanFS, 9)
-    scanFS:SetPoint("TOPRIGHT", -16, -80)
+    scanFS:SetPoint("TOPRIGHT", -16, -134)
     scanFS:SetTextColor(T.Colors.accent[1], T.Colors.accent[2], T.Colors.accent[3], 1)
     f.scanFS = scanFS
 
     -- Card Scroll Grid
     local listPanel = T:CreatePanel(nil, f, T.Colors.bgSubtle, T.Colors.borderSoft)
-    listPanel:SetPoint("TOPLEFT", 14, -106)
+    listPanel:SetPoint("TOPLEFT", 14, -160)
     listPanel:SetPoint("BOTTOMRIGHT", -14, 14)
 
     local sf = CreateFrame("ScrollFrame", nil, listPanel)
@@ -280,8 +350,33 @@ function GP:RefreshList()
     local level = (UnitLevel and UnitLevel("player")) or 1
     local activeKey = RA.SyncEngine:GetActiveGuideKey()
 
-    pickerFrame.subtitle:SetText(("Ranked for Level %d  •  %d loaded"):format(level, RA.RXPAdapter:GetGuideCount()))
+    local guideCount = RA.RXPAdapter:GetGuideCount()
+    if guideCount > 0 then
+        pickerFrame.subtitle:SetText(("Ranked for Level %d  •  %d RXP loaded"):format(level, guideCount))
+    else
+        pickerFrame.subtitle:SetText(("Level %d  •  Standalone Mode"):format(level))
+    end
     pickerFrame.cbLowPrio:SetChecked(RA.db.profile.rxp.includeLowPrioGuides)
+
+    -- Update standalone card active highlights & QuestieDB hint
+    local isZoneAct = (activeKey == RA.SyncEngine.AUTO_ZONE_KEY)
+    local isLogAct = (activeKey == RA.SyncEngine.QUEST_LOG_KEY)
+    local hasQDB = RA.QuestDBBridge:IsAvailable()
+    if pickerFrame.zoneCard then
+        local zc = pickerFrame.zoneCard
+        zc._isActive = isZoneAct
+        T:ApplyBackdrop(zc, isZoneAct and T.Colors.bgCardActive or T.Colors.bgCard, isZoneAct and T.Colors.green or T.Colors.borderSoft)
+        zc.pill:SetText(isZoneAct and "ACTIVE" or (hasQDB and "QUESTIEDB OK" or "LOG FALLBACK"))
+        zc.desc:SetText(hasQDB
+            and "Auto-batches unlocked zone pickups (QuestieDB) + Quest Log"
+            or "Enable QuestieDB for zone pickups (currently Quest Log fallback)")
+    end
+    if pickerFrame.logCard then
+        local lc = pickerFrame.logCard
+        lc._isActive = isLogAct
+        T:ApplyBackdrop(lc, isLogAct and T.Colors.bgCardActive or T.Colors.bgCard, isLogAct and T.Colors.cyan or T.Colors.borderSoft)
+        lc.pill:SetText(isLogAct and "ACTIVE" or "ZERO DEPS")
+    end
 
     for _, tb in ipairs(tabButtons) do
         if tb._catId == selectedCategory then
@@ -300,7 +395,16 @@ function GP:RefreshList()
         parseAll = false,
     })
 
-    pickerFrame.emptyLbl:SetShown(#scored == 0)
+    if #scored == 0 then
+        if guideCount == 0 then
+            pickerFrame.emptyLbl:SetText("RXPGuides is optional and not installed.\nPick Dynamic Zone Auto-Router or Quest Log Only Router above!")
+        else
+            pickerFrame.emptyLbl:SetText("No guides match your filters.")
+        end
+        pickerFrame.emptyLbl:Show()
+    else
+        pickerFrame.emptyLbl:Hide()
+    end
 
     local cols = 2
     local cardW = 304
@@ -383,7 +487,12 @@ function GP:Show()
     self:RefreshList()
     f:Show()
 
-    -- Warm up unparsed guides asynchronously in tiny batches so live % completed fills in smoothly!
+    -- Warm up unparsed RXP guides asynchronously only when RXPGuides is loaded
+    if RA.RXPAdapter:GetGuideCount() == 0 then
+        f.scanFS:SetText(RA.QuestDBBridge:IsAvailable() and "QuestieDB ready" or "Quest Log ready")
+        return
+    end
+
     local playerLevel = (UnitLevel and UnitLevel("player")) or 1
     f.scanFS:SetText("Scanning quest history...")
     RA.RXPAdapter:WarmUpGuidesAsync(

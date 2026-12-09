@@ -229,12 +229,14 @@ function P:UpdateLowFrame()
         local lines = {}
         for i = 1, math.min(4, #gray) do
             local q = gray[i]
-            lines[#lines + 1] = ("|cff94a3b8[Lv %d] %s|r (Step #%d)"):format(q.level or 0, q.name, q.stepIndex)
+            local where = (q.stepIndex and q.stepIndex > 0) and ("Step #" .. q.stepIndex) or "Quest Log"
+            lines[#lines + 1] = ("|cff94a3b8[Lv %d] %s|r (%s)"):format(q.level or 0, q.name, where)
         end
         local slotsLeft = 5 - #lines
         for i = 1, math.min(slotsLeft, #green) do
             local q = green[i]
-            lines[#lines + 1] = ("|cff4ade80[Lv %d] %s|r (Step #%d)"):format(q.level or 0, q.name, q.stepIndex)
+            local where = (q.stepIndex and q.stepIndex > 0) and ("Step #" .. q.stepIndex) or "Quest Log"
+            lines[#lines + 1] = ("|cff4ade80[Lv %d] %s|r (%s)"):format(q.level or 0, q.name, where)
         end
         local extra = (#gray + #green) - #lines
         if extra > 0 then
@@ -386,6 +388,13 @@ end
 function P:ShowPrereqAuditor(force)
     local guide = RA.SyncEngine:GetActiveGuide()
     if not guide then return end
+
+    if guide.isStandalone then
+        if force then
+            RA:Print("Standalone mode automatically filters out quests with unmet prerequisites.")
+        end
+        return
+    end
 
     if not RA.QuestDBBridge:IsAvailable() then
         if force then

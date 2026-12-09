@@ -1,12 +1,11 @@
 ## Interface: 16001, 11509
 ## Title: |cff4fd1c5Rested|r|cfff6e05eArrow|r
-## Notes: Smart-syncing, FollowTheArrow-style modern UI, 3D arrow, and dashed map overlay powered by your installed RestedXP guides and QuestieDB.
+## Notes: Smart-syncing, multi-quest batch-routing UI, 3D arrow, and dashed map overlays — works standalone via QuestieDB / Quest Log or with installed RestedXP guides.
 ## Author: RestedArrow
-## Version: 1.0.0
+## Version: 1.1.0
 ## IconTexture: Interface\AddOns\RestedArrow\Media\Arrow3D
 ## Category: Quests
-## Dependencies: RXPGuides
-## OptionalDeps: QuestieDB, Questie, InFlight, FollowTheArrow
+## OptionalDeps: RXPGuides, QuestieDB, Questie, TomTom, InFlight, FollowTheArrow
 ## SavedVariables: RestedArrowDB
 ## SavedVariablesPerCharacter: RestedArrowCharDB
 

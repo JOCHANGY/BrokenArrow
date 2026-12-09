@@ -97,36 +97,55 @@ end
 local function BuildRoutingPane(pane)
     local T = RA.Theme
     local r = RA.db.profile.routing
-    local y = SectionHeader(pane, "Multi-Quest Routing Mode", -4)
+    local y = SectionHeader(pane, "Guide Source (RXPGuides Optional)", -4)
+
+    local sources = {
+        { id = "auto",     label = "Auto",      tip = "Use RestedXP guides when installed; otherwise auto-start Dynamic Zone (QuestieDB) or Quest Log router." },
+        { id = "rxp",      label = "RestedXP",  tip = "Use installed RestedXP guide chapters (requires optional RXPGuides)." },
+        { id = "zone",     label = "Zone Auto", tip = "Standalone: scan all unlocked quests in your current zone via QuestieDB + active Quest Log." },
+        { id = "questlog", label = "Quest Log", tip = "Standalone: optimize only the quests currently in your Quest Log (zero guide dependency)." },
+    }
+    local sBtns = {}
+    local function UpdateSources()
+        local cur = RA.SyncEngine:GetGuideSource()
+        for _, s in ipairs(sources) do
+            local b = sBtns[s.id]
+            if cur == s.id then
+                b:SetColors({ 0.14, 0.44, 0.42, 1 }, T.Colors.accent, { 0.18, 0.54, 0.51, 1 })
+            else
+                b:SetColors(T.Colors.bgButton, T.Colors.borderSoft, T.Colors.bgHover)
+            end
+        end
+    end
+    local sx = 4
+    for _, s in ipairs(sources) do
+        local b = T:CreateButton(pane, s.label, 98, 22, {
+            fontSize = 10,
+            tooltip = s.tip,
+            onClick = function()
+                RA.SyncEngine:SetGuideSource(s.id, true)
+                UpdateSources()
+            end,
+        })
+        b:SetPoint("TOPLEFT", sx, y)
+        sBtns[s.id] = b
+        sx = sx + 104
+    end
+    UpdateSources()
+
+    y = SectionHeader(pane, "Multi-Quest Batching & Route Order", y - 32)
 
     local modes = {
-        {
-            id = "smart",
-            label = "Smart Batch (Rec.)",
-            desc = "Sweep all available hub pickups & ready turn-ins first, cluster overlapping objectives, and route quests in the shortest 2-opt loop back toward turn-ins.",
-        },
-        {
-            id = "sequential",
-            label = "Sequential (RXP)",
-            desc = "Follow the active RestedXP guide strictly step-by-step in its original linear order.",
-        },
+        { id = "smart",      label = "Smart Batch (Rec.)", tip = "Sweep nearby hub pickups & ready turn-ins first, cluster overlapping objectives, and route in the shortest 2-opt loop." },
+        { id = "sequential", label = "Sequential (RXP)",   tip = "Follow RestedXP chapters strictly step-by-step in linear order (applies to RXP guides only)." },
     }
-
-    local modeDesc = pane:CreateFontString(nil, "OVERLAY")
-    T:SetFont(modeDesc, 9)
-    modeDesc:SetPoint("TOPLEFT", 4, y - 28)
-    modeDesc:SetPoint("TOPRIGHT", -4, y - 28)
-    modeDesc:SetJustifyH("LEFT")
-    modeDesc:SetWordWrap(true)
-    modeDesc:SetTextColor(T.Colors.textMuted[1], T.Colors.textMuted[2], T.Colors.textMuted[3], 1)
-
     local mBtns = {}
     local function UpdateModes()
+        UpdateSources()
         for _, m in ipairs(modes) do
             local b = mBtns[m.id]
             if r.mode == m.id then
                 b:SetColors({ 0.14, 0.44, 0.42, 1 }, T.Colors.accent, { 0.18, 0.54, 0.51, 1 })
-                modeDesc:SetText(m.desc)
             else
                 b:SetColors(T.Colors.bgButton, T.Colors.borderSoft, T.Colors.bgHover)
             end
@@ -135,8 +154,9 @@ local function BuildRoutingPane(pane)
 
     local bx = 4
     for _, m in ipairs(modes) do
-        local b = T:CreateButton(pane, m.label, 196, 24, {
+        local b = T:CreateButton(pane, m.label, 200, 22, {
             fontSize = 10,
+            tooltip = m.tip,
             onClick = function()
                 RA.SyncEngine:SetRouteMode(m.id)
                 UpdateModes()
@@ -144,27 +164,35 @@ local function BuildRoutingPane(pane)
         })
         b:SetPoint("TOPLEFT", bx, y)
         mBtns[m.id] = b
-        bx = bx + 206
+        bx = bx + 208
     end
     UpdateModes()
     pane._updateModes = UpdateModes
 
-    y = SectionHeader(pane, "Batching & Quest Log", y - 62)
-    local function AddCB(text, key)
+    y = y - 30
+    local function AddCB(text, key, xOff, rowStep)
         local c = T:CreateCheckbox(pane, text, r[key], function(v)
             r[key] = v
             RA:RequestRefresh("SETTINGS", true)
         end)
-        c:SetPoint("TOPLEFT", 4, y)
-        y = y - 24
+        c:SetPoint("TOPLEFT", xOff or 4, y)
+        if rowStep ~= 0 then
+            y = y - (rowStep or 21)
+        end
     end
 
-    AddCB("Also route extra quests in my Quest Log (same zone)", "includeExtraLogQuests")
+    AddCB("Fold extra quests in my Quest Log into RXP batch routes", "includeExtraLogQuests")
     AddCB("Include nearby Flight Path & Hearthstone bind in hub sweeps", "includeHubUtilities")
     AddCB("Show dimmed preview stops unlocked after current batch", "showQueuedPreview")
 
-    y = y - 8
-    local slLook = T:CreateSlider(pane, "Guide Lookahead Window", 6, 60, 2, r.lookaheadSteps,
+    y = SectionHeader(pane, "Dynamic Zone Auto-Router Filters", y - 4)
+    AddCB("Include gray quests", "zoneIncludeGray", 4, 0)
+    AddCB("Include profession quests", "zoneIncludeProfessions", 214, 21)
+    AddCB("Include dungeon quests", "zoneIncludeDungeonQuests", 4, 0)
+    AddCB("Include seasonal/event quests", "zoneIncludeEvents", 214, 21)
+
+    y = y - 6
+    local slLook = T:CreateSlider(pane, "RXP Lookahead Window", 6, 60, 2, r.lookaheadSteps,
         function(v) return string.format("%d steps", math.floor(v + 0.5)) end,
         function(v) r.lookaheadSteps = math.floor(v + 0.5); RA:RequestRefresh("SETTINGS", true) end)
     slLook:SetPoint("TOPLEFT", 4, y)
@@ -175,7 +203,7 @@ local function BuildRoutingPane(pane)
         function(v) r.hubSweepRadius = math.floor(v + 0.5); RA:RequestRefresh("SETTINGS", true) end)
     slHub:SetPoint("LEFT", slLook, "RIGHT", 20, 0)
     slHub:SetWidth(195)
-    y = y - 46
+    y = y - 44
 
     local slMaxR = T:CreateSlider(pane, "Max Zone Batch Radius", 600, 4500, 100, r.maxBatchRadius,
         function(v) return string.format("%d yd", math.floor(v + 0.5)) end,
@@ -188,7 +216,7 @@ local function BuildRoutingPane(pane)
         function(v) r.objectiveClusterRadius = math.floor(v + 0.5); RA:RequestRefresh("SETTINGS", true) end)
     slObjC:SetPoint("LEFT", slMaxR, "RIGHT", 20, 0)
     slObjC:SetWidth(195)
-    y = y - 46
+    y = y - 44
 
     local slHyst = T:CreateSlider(pane, "Arrow Switch Hysteresis", 0, 150, 5, r.hysteresisYards,
         function(v) return v <= 0 and "Off" or string.format("%d yd", math.floor(v + 0.5)) end,
@@ -196,11 +224,11 @@ local function BuildRoutingPane(pane)
     slHyst:SetPoint("TOPLEFT", 4, y)
     slHyst:SetWidth(195)
 
-    local slHubC = T:CreateSlider(pane, "Hub NPC Cluster Radius", 25, 140, 5, r.clusterRadius,
-        function(v) return string.format("%d yd", math.floor(v + 0.5)) end,
-        function(v) r.clusterRadius = math.floor(v + 0.5); RA:RequestRefresh("SETTINGS", true) end)
-    slHubC:SetPoint("LEFT", slHyst, "RIGHT", 20, 0)
-    slHubC:SetWidth(195)
+    local slMaxLvl = T:CreateSlider(pane, "Zone Max Levels Above You", 0, 10, 1, r.zoneMaxLevelAbove or 3,
+        function(v) return string.format("+%d lv", math.floor(v + 0.5)) end,
+        function(v) r.zoneMaxLevelAbove = math.floor(v + 0.5); RA:RequestRefresh("SETTINGS", true) end)
+    slMaxLvl:SetPoint("LEFT", slHyst, "RIGHT", 20, 0)
+    slMaxLvl:SetWidth(195)
 end
 
 local function BuildSyncPane(pane)
@@ -447,7 +475,7 @@ local function BuildRXPPane(pane)
             S:UpdateDiagnostics()
         end,
     })
-    rescanBtn:SetPoint("TOPLEFT", 4, y - 42)
+    rescanBtn:SetPoint("TOPLEFT", 4, y - 56)
 
     local resetBtn = T:CreateButton(pane, "Reset All Settings", 150, 24, {
         danger = true,
@@ -469,13 +497,20 @@ end
 function S:UpdateDiagnostics()
     local pane = tabPanes["rxp"]
     if not (pane and pane.infoFS) then return end
-    local rxpVer = _G.RXP and _G.RXP.release or "Loaded"
+    local rxpLine
+    if RA.RXPAdapter:IsRXPLoaded() then
+        local rxpVer = _G.RXP and _G.RXP.release or "Loaded"
+        rxpLine = string.format("|cff4ade80%d indexed|r (%s)", RA.RXPAdapter:GetGuideCount(), tostring(rxpVer))
+    else
+        rxpLine = "|cff38bdf8Not installed|r (optional — running standalone)"
+    end
     local qdb = RA.QuestDBBridge:IsAvailable()
-        and ("|cff4ade80Connected|r (" .. tostring(_G.LibQuestieDB and _G.LibQuestieDB.readMode or "global") .. ")")
-        or "|cfffacc15Not installed|r (enable QuestieDB for full prerequisite auditing)"
+        and ("|cff4ade80Connected|r (" .. tostring(RA.QuestDBBridge:GetBackendLabel()) .. ")")
+        or "|cfffacc15Not installed|r (enable QuestieDB for zone auto-routing & prereq audits)"
+    local hbd = RA.HBD and "|cff4ade80Loaded|r" or "|cff94a3b8C_Map same-zone fallback|r"
     pane.infoFS:SetText(string.format(
-        "RestedXP Guides: |cff4ade80%d indexed|r (%s)\nQuestieDB Enrichment: %s",
-        RA.RXPAdapter:GetGuideCount(), tostring(rxpVer), qdb
+        "RestedXP Guides (Optional): %s\nQuestieDB Enrichment: %s\nHereBeDragons-2.0: %s",
+        rxpLine, qdb, hbd
     ))
 end
 
@@ -504,8 +539,8 @@ local function EnsureFrame()
     frameSeq = frameSeq + 1
     local fName = frameSeq == 1 and "RestedArrowSettingsFrame" or ("RestedArrowSettingsFrame" .. frameSeq)
     frame = T:CreatePanel(fName, UIParent, T.Colors.bgPopup, T.Colors.borderAccent)
-    frame:SetSize(560, 420)
-    frame:SetPoint("CENTER", UIParent, "CENTER", 0, 30)
+    frame:SetSize(560, 468)
+    frame:SetPoint("CENTER", UIParent, "CENTER", 0, 20)
     frame:SetFrameStrata("DIALOG")
     frame:SetClampedToScreen(true)
     frame:EnableMouse(true)

@@ -47,6 +47,7 @@ local PROFILE_DEFAULTS = {
     },
     routing = {
         mode = "smart",               -- "smart" | "sequential"
+        guideSource = "auto",         -- "auto" | "rxp" | "zone" | "questlog"
         lookaheadSteps = 28,
         hubSweepRadius = 220,
         maxBatchRadius = 2200,
@@ -57,6 +58,11 @@ local PROFILE_DEFAULTS = {
         showQueuedPreview = true,
         hysteresisYards = 65,
         rerouteMoveDistance = 60,
+        zoneIncludeGray = false,
+        zoneMaxLevelAbove = 3,
+        zoneIncludeProfessions = false,
+        zoneIncludeDungeonQuests = false,
+        zoneIncludeEvents = false,
     },
     arrow = {
         enabled = true,

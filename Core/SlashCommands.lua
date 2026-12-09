@@ -6,7 +6,9 @@ local SC = RA.SlashCommands
 local function PrintHelp()
     RA:Print("Commands (|cff4fd1c5/ra|r or |cff4fd1c5/restedarrow|r):")
     DEFAULT_CHAT_FRAME:AddMessage("  |cfff6e05e/ra|r — Toggle main guide window")
-    DEFAULT_CHAT_FRAME:AddMessage("  |cfff6e05e/ra sync|r — Run Smart Sync on active guide")
+    DEFAULT_CHAT_FRAME:AddMessage("  |cfff6e05e/ra sync|r — Run Smart Sync / refresh active route")
+    DEFAULT_CHAT_FRAME:AddMessage("  |cfff6e05e/ra source|r — Switch guide source (|cff94a3b8auto|rxp|zone|questlog|r)")
+    DEFAULT_CHAT_FRAME:AddMessage("  |cfff6e05e/ra zone|r / |cfff6e05e/ra questlog|r — Start Dynamic Zone or Quest Log standalone router")
     DEFAULT_CHAT_FRAME:AddMessage("  |cfff6e05e/ra route|r — Toggle Smart Batch vs Sequential routing (|cff94a3b8smart|linear|refresh|r)")
     DEFAULT_CHAT_FRAME:AddMessage("  |cfff6e05e/ra pick|r — Open Smart Guide Picker")
     DEFAULT_CHAT_FRAME:AddMessage("  |cfff6e05e/ra next|r / |cfff6e05e/ra prev|r — Step forward / backward")
@@ -34,6 +36,19 @@ local function HandleCommand(msg)
     elseif cmd == "sync" then
         RA.SyncEngine:SmartSyncCurrentGuide(true)
         RA:RequestRefresh("SLASH_SYNC", true)
+    elseif cmd == "source" or cmd == "mode" then
+        local sub = arg:lower()
+        if sub == "auto" or sub == "rxp" or sub == "zone" or sub == "questlog" then
+            RA.SyncEngine:SetGuideSource(sub, true)
+        elseif sub == "log" then
+            RA.SyncEngine:SetGuideSource("questlog", true)
+        else
+            RA:Print(("Guide source: |cff4fd1c5%s|r (options: auto, rxp, zone, questlog)"):format(RA.SyncEngine:GetGuideSource()))
+        end
+    elseif cmd == "zone" or cmd == "autozone" then
+        RA.SyncEngine:SetGuideSource("zone", true)
+    elseif cmd == "questlog" or cmd == "log" then
+        RA.SyncEngine:SetGuideSource("questlog", true)
     elseif cmd == "route" or cmd == "batch" then
         local sub = arg:lower()
         if sub == "smart" or sub == "batch" or sub == "on" then
@@ -83,7 +98,11 @@ local function HandleCommand(msg)
         RA.db.profile.arrow.locked = locked
         RA:Print(locked and "Window and arrow locked." or "Window and arrow unlocked.")
     elseif cmd == "rxp" then
-        RA.RXPAdapter:ToggleNativeRXP()
+        if not RA.RXPAdapter:IsRXPLoaded() then
+            RA:Print("RXPGuides is not installed (running in standalone mode).")
+        else
+            RA.RXPAdapter:ToggleNativeRXP()
+        end
     elseif cmd == "settings" or cmd == "config" or cmd == "options" then
         if RA.Settings then RA.Settings:Toggle() end
     elseif cmd == "reset" then
@@ -103,15 +122,27 @@ local function HandleCommand(msg)
     elseif cmd == "status" then
         local g = RA.SyncEngine:GetActiveGuide()
         local done, total, pct = RA.SyncEngine:GetGuideProgressStats()
-        RA:Print(("v%s | RXPGuides: %s (%d guides indexed) | QuestieDB: %s | Sync: %s | Route: %s"):format(
+        local rxpTxt = RA.RXPAdapter:IsRXPLoaded()
+            and ("OK (" .. RA.RXPAdapter:GetGuideCount() .. " guides)")
+            or "Not installed (standalone)"
+        local qdbTxt = RA.QuestDBBridge.GetBackendLabel and RA.QuestDBBridge:GetBackendLabel()
+            or (RA.QuestDBBridge:IsAvailable() and "OK" or "Not loaded")
+        RA:Print(("v%s | RXPGuides: %s | QuestieDB: %s | Source: %s | Route: %s"):format(
             RA.VERSION,
-            RA.RXPAdapter:IsRXPLoaded() and "OK" or "MISSING",
-            RA.RXPAdapter:GetGuideCount(),
-            RA.QuestDBBridge:IsAvailable() and "OK" or "Not loaded",
-            RA.db.profile.sync.mode,
+            rxpTxt,
+            qdbTxt,
+            RA.SyncEngine:GetGuideSource(),
             RA.SyncEngine:GetRouteMode()
         ))
-        if g then
+        if g and g.isStandalone then
+            local rSum = RA.SyncEngine:GetRouteSummary()
+            local nStops = rSum and rSum.stops and #rSum.stops or 0
+            local nQ = rSum and rSum.totalQuests or 0
+            local idxNote = (rSum and rSum.indexing) and " | Indexing QuestieDB..." or ""
+            RA:Print(("Active: %s (%d stops, %d quests, %d%% progress%s) | HBD: %s"):format(
+                g.name, nStops, nQ, pct, idxNote, RA.HBD and "OK" or "C_Map fallback"
+            ))
+        elseif g then
             local audit = RA.SyncEngine:GetActiveAudit()
             local low = RA.SyncEngine:GetLowQuestSummary()
             local rSum = RA.SyncEngine:GetRouteSummary()

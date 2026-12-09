@@ -136,7 +136,7 @@ function MW:Initialize()
         fontSize = 13,
         bg = { 0.11, 0.15, 0.21, 0.85 },
         border = T.Colors.borderSoft,
-        tooltip = "Next step",
+        tooltip = "Next step (or focus next route stop)",
         onClick = function()
             RA.SyncEngine:StepNext()
             RA:RequestRefresh("BTN_NEXT", true)
@@ -148,7 +148,7 @@ function MW:Initialize()
         fontSize = 13,
         bg = { 0.11, 0.15, 0.21, 0.85 },
         border = T.Colors.borderSoft,
-        tooltip = "Previous step",
+        tooltip = "Previous step (or focus previous route stop)",
         onClick = function()
             RA.SyncEngine:StepPrev()
             RA:RequestRefresh("BTN_PREV", true)
@@ -267,6 +267,31 @@ function MW:Initialize()
         textColor = T.Colors.accent,
         tooltipAnchor = "ANCHOR_TOPLEFT",
         tooltip = function(tip)
+            if RA.SyncEngine:IsStandaloneMode() then
+                local sm = RA.SyncEngine:GetStandaloneMode()
+                local sum = RA.SyncEngine:GetRouteSummary()
+                if sm == "zone" then
+                    tip:AddLine("Dynamic Zone Auto-Router (Standalone)", 0.29, 0.87, 0.50)
+                    tip:AddLine("Automatically scans unlocked quests in your current zone via QuestieDB plus your active Quest Log, and solves the shortest loop.", 0.82, 0.87, 0.93, true)
+                    if sum and sum.noQuestDB then
+                        tip:AddLine("QuestieDB not loaded — routing Quest Log only until QuestieDB is enabled.", 0.98, 0.80, 0.22, true)
+                    elseif sum and (sum.zoneTotal or 0) > 0 then
+                        tip:AddLine(string.format("Zone progress: %d/%d eligible quests completed", sum.zoneCompleted or 0, sum.zoneTotal or 0), 0.65, 0.72, 0.80)
+                    end
+                else
+                    tip:AddLine("Quest Log Router (Standalone)", 0.22, 0.74, 0.97)
+                    tip:AddLine("Optimizes only the active quests currently in your Quest Log with zero guide dependency.", 0.82, 0.87, 0.93, true)
+                end
+                if sum and sum.stops and #sum.stops > 0 then
+                    tip:AddLine(string.format("Active: %d stops  •  %d pickup / %d obj / %d turn-in",
+                        #sum.stops, sum.readyAccepts or 0, sum.activeObjectives or 0, sum.readyTurnIns or 0), 0.65, 0.72, 0.80)
+                    if sum.totalDistance and sum.totalDistance > 0 then
+                        tip:AddLine("Loop distance: ~" .. RA.TextFormatter:FormatDistance(sum.totalDistance), 0.29, 0.87, 0.50)
+                    end
+                end
+                tip:AddLine("Click to toggle Zone Auto / Quest Log (/ra source)", 0.96, 0.88, 0.37)
+                return
+            end
             local mode = RA.SyncEngine:GetRouteMode()
             if mode == "smart" then
                 tip:AddLine("Smart Batch Routing (Active)", 0.31, 0.82, 0.77)
@@ -291,7 +316,12 @@ function MW:Initialize()
             end
         end,
         onClick = function()
-            RA.SyncEngine:ToggleRouteMode()
+            if RA.SyncEngine:IsStandaloneMode() then
+                local nextMode = RA.SyncEngine:GetStandaloneMode() == "zone" and "questlog" or "zone"
+                RA.SyncEngine:SetGuideSource(nextMode, true)
+            else
+                RA.SyncEngine:ToggleRouteMode()
+            end
         end,
     })
     routeBtn:SetPoint("RIGHT", 0, 0)
@@ -394,18 +424,25 @@ function MW:Initialize()
     -- Empty state CTA (when no guide selected)
     local emptyBox = CreateFrame("Frame", nil, f)
     emptyBox:SetPoint("CENTER", scrollFrame, "CENTER", 0, 6)
-    emptyBox:SetSize(250, 90)
+    emptyBox:SetSize(250, 122)
     local emptyText = emptyBox:CreateFontString(nil, "OVERLAY")
     T:SetFont(emptyText, 11)
     emptyText:SetPoint("TOP", 0, 0)
     emptyText:SetWidth(240)
     emptyText:SetTextColor(T.Colors.textMuted[1], T.Colors.textMuted[2], T.Colors.textMuted[3], 1)
-    emptyText:SetText("No RestedXP guide loaded yet.\nLet Smart Sync find the best chapter for your level and quest history.")
-    local pickBtn = T:CreateButton(emptyBox, "Open Smart Guide Picker", 180, 26, {
+    emptyText:SetText("No guide active yet.\nAuto-route your current zone or choose a guide.")
+    local pickBtn = T:CreateButton(emptyBox, "Open Guide Picker", 186, 26, {
         primary = true,
         onClick = function() if RA.GuidePicker then RA.GuidePicker:Show() end end,
     })
-    pickBtn:SetPoint("BOTTOM", 0, 0)
+    pickBtn:SetPoint("BOTTOM", 0, 32)
+    local autoZoneBtn = T:CreateButton(emptyBox, "Start Auto Zone Router", 186, 24, {
+        onClick = function()
+            local m = RA.QuestDBBridge:IsAvailable() and "zone" or "questlog"
+            RA.SyncEngine:SetGuideSource(m, true)
+        end,
+    })
+    autoZoneBtn:SetPoint("BOTTOM", 0, 0)
     emptyBox:Hide()
     f.emptyBox = emptyBox
 
@@ -624,7 +661,32 @@ function MW:Refresh()
     local curIdx = RA.SyncEngine:GetCurrentStepIndex()
     local lvlStr = (guide.minLevel and guide.maxLevel) and ("  •  Lv " .. guide.minLevel .. "-" .. guide.maxLevel) or ""
     T:SetFont(f.subLeft, 9)
-    if RA.SyncEngine:IsSmartRouteActive() then
+    if guide.isStandalone then
+        local sum = RA.SyncEngine:GetRouteSummary()
+        local nStops = sum and sum.stops and #sum.stops or 0
+        local nQ = sum and sum.totalQuests or 0
+        if sum and sum.indexing then
+            f.subLeft:SetText("Indexing QuestieDB quests...")
+        elseif guide.standaloneMode == "zone" then
+            if nStops > 0 and (sum.zoneTotal or 0) > 0 then
+                f.subLeft:SetText(string.format("%d %s (%d %s)  •  %d%% zone",
+                    nStops, RA.TextFormatter:Plural(nStops, "stop", "stops"),
+                    nQ, RA.TextFormatter:Plural(nQ, "quest", "quests"), pct))
+            elseif nStops > 0 then
+                f.subLeft:SetText(string.format("%d %s (%d %s)",
+                    nStops, RA.TextFormatter:Plural(nStops, "stop", "stops"),
+                    nQ, RA.TextFormatter:Plural(nQ, "quest", "quests")))
+            elseif sum and sum.noQuestDB then
+                f.subLeft:SetText("No QuestieDB  •  Quest Log empty")
+            else
+                f.subLeft:SetText(string.format("Zone clear  •  %d%% (%d/%d)", pct, done, total))
+            end
+        else
+            local lt = sum and sum.logTotal or 0
+            f.subLeft:SetText(string.format("%d %s  •  %d/%d ready",
+                nStops, RA.TextFormatter:Plural(nStops, "stop", "stops"), done, lt))
+        end
+    elseif RA.SyncEngine:IsSmartRouteActive() then
         local sum = RA.SyncEngine:GetRouteSummary()
         local nStops = sum and #sum.stops or 0
         local nQ = sum and sum.totalQuests or 0
@@ -647,6 +709,21 @@ function MW:Refresh()
         f.resumeBtn:Show()
         f.routeBtn:Hide()
         f.subRight:Hide()
+    elseif guide.isStandalone then
+        f.resumeBtn:Hide()
+        f.subRight:Hide()
+        if guide.standaloneMode == "zone" then
+            f.routeBtn:SetLabel("ZONE")
+            f.routeBtn:SetWidth(46)
+            f.routeBtn.label:SetTextColor(T.Colors.green[1], T.Colors.green[2], T.Colors.green[3], 1)
+            f.routeBtn:SetColors({ 0.08, 0.25, 0.16, 0.95 }, T.Colors.green, { 0.12, 0.34, 0.22, 1.0 })
+        else
+            f.routeBtn:SetLabel("LOG")
+            f.routeBtn:SetWidth(42)
+            f.routeBtn.label:SetTextColor(T.Colors.cyan[1], T.Colors.cyan[2], T.Colors.cyan[3], 1)
+            f.routeBtn:SetColors({ 0.08, 0.22, 0.30, 0.95 }, T.Colors.cyan, { 0.12, 0.31, 0.42, 1.0 })
+        end
+        f.routeBtn:Show()
     else
         f.resumeBtn:Hide()
         f.subRight:Hide()

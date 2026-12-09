@@ -9,6 +9,8 @@ local npcEntity
 local objectEntity
 local itemEntity
 local areaToUiMap
+local legacyZoneDB
+local legacyZoneDBChecked = false
 local dungeonZones
 local available = false
 
@@ -16,8 +18,51 @@ local available = false
 local infoCache = {}
 local starterCache = {}
 local objectiveCache = {}
+local zoneIndex = {}        -- [uiMapID] = { qid1, qid2, ... }
+local zoneIndexReady = false
+local zoneIndexBuilding = false
+local zoneIndexDone = 0
+local zoneIndexTotal = 0
+local zoneIndexCallbacks = {}
+local legacyQuestieDB = nil
 
 local REPEATABLE_FLAG = 1 -- specialFlags bit 0 = repeatable in Questie/CMaNGOS schema
+
+local TRADESKILL_SORTS = {
+    [-24]  = true, -- Herbalism
+    [-101] = true, -- Fishing
+    [-121] = true, -- Blacksmithing
+    [-181] = true, -- Alchemy
+    [-182] = true, -- Leatherworking
+    [-201] = true, -- Engineering
+    [-264] = true, -- Tailoring
+    [-304] = true, -- Cooking
+    [-324] = true, -- First Aid
+    [-371] = true, -- Inscription
+    [-373] = true, -- Jewelcrafting
+}
+
+local EVENT_SORTS = {
+    [-22]  = true, -- Seasonal
+    [-366] = true, -- Lunar Festival
+    [-369] = true, -- Midsummer
+    [-370] = true, -- Brewfest
+    [-374] = true, -- Noblegarden
+    [-375] = true, -- Pilgrim's Bounty
+    [-376] = true, -- Love is in the Air
+    [-404] = true, -- Children's Week
+    [-41]  = true, -- Day of the Dead
+}
+
+local RACE_ID_BY_FILE = {
+    Human = 1, Orc = 2, Dwarf = 3, NightElf = 4, Scourge = 5,
+    Tauren = 6, Gnome = 7, Troll = 8, Goblin = 9, BloodElf = 10, Draenei = 11,
+}
+
+local CLASS_ID_BY_FILE = {
+    WARRIOR = 1, PALADIN = 2, HUNTER = 3, ROGUE = 4, PRIEST = 5,
+    DEATHKNIGHT = 6, SHAMAN = 7, MAGE = 8, WARLOCK = 9, MONK = 10, DRUID = 11,
+}
 
 function QDB:Initialize()
     libQDB = _G.LibQuestieDB
@@ -51,17 +96,60 @@ function QDB:Initialize()
         itemEntity = _G.ItemDB
         available = true
         RA:Debug("QuestDBBridge connected to global QuestDB")
+    elseif _G.QuestieLoader and type(_G.QuestieLoader.ImportModule) == "function" then
+        -- Legacy Questie (< v12) fallback adapter wrapping QueryQuestSingle / QueryNPCSingle
+        local ok, qdbMod = pcall(_G.QuestieLoader.ImportModule, _G.QuestieLoader, "QuestieDB")
+        if ok and type(qdbMod) == "table" and type(qdbMod.QueryQuestSingle) == "function" then
+            legacyQuestieDB = qdbMod
+            questEntity = {
+                Get = function(id, key) return qdbMod.QueryQuestSingle(id, key) end,
+                Exists = function(id) return qdbMod.QueryQuestSingle(id, "name") ~= nil end,
+                GetAllIds = function()
+                    local ids = {}
+                    local src = qdbMod.QuestPointers or qdbMod.questData
+                    if type(src) == "table" then
+                        for qid in pairs(src) do
+                            if type(qid) == "number" and qid > 0 then
+                                ids[#ids + 1] = qid
+                            end
+                        end
+                    end
+                    return ids
+                end,
+            }
+            if type(qdbMod.QueryNPCSingle) == "function" then
+                npcEntity = { Get = function(id, key) return qdbMod.QueryNPCSingle(id, key) end }
+            end
+            if type(qdbMod.QueryObjectSingle) == "function" then
+                objectEntity = { Get = function(id, key) return qdbMod.QueryObjectSingle(id, key) end }
+            end
+            if type(qdbMod.QueryItemSingle) == "function" then
+                itemEntity = { Get = function(id, key) return qdbMod.QueryItemSingle(id, key) end }
+            end
+            available = true
+            RA:Debug("QuestDBBridge connected to legacy QuestieDB module")
+        end
     else
         available = false
-        RA:Debug("QuestDBBridge: QuestieDB not loaded; using RXP route graph & live API fallback")
+        RA:Debug("QuestDBBridge: QuestieDB not loaded; using route graph & live API fallback")
     end
 end
 
 function QDB:IsAvailable()
-    if not available and (_G.LibQuestieDB or _G.QuestDB) then
+    if not available and (_G.LibQuestieDB or _G.QuestDB or _G.QuestieLoader) then
         self:Initialize()
     end
     return available
+end
+
+function QDB:GetBackendLabel()
+    if not self:IsAvailable() then return "Not loaded" end
+    if libQDB then
+        return "LibQuestieDB (" .. tostring(libQDB.readMode or "loaded") .. ")"
+    elseif legacyQuestieDB then
+        return "Questie (legacy)"
+    end
+    return "QuestDB"
 end
 
 local function SafeGet(entity, id, key)
@@ -77,14 +165,22 @@ function QDB:AreaToUiMapID(areaId)
     if areaToUiMap and areaToUiMap[areaId] then
         return areaToUiMap[areaId]
     end
-    -- Try Questie ZoneDB module if Questie is loaded
-    if _G.QuestieLoader and _G.QuestieLoader.ImportModule then
-        local ok, zdb = pcall(_G.QuestieLoader.ImportModule, _G.QuestieLoader, "ZoneDB")
-        if ok and zdb and type(zdb.GetUiMapIdByAreaId) == "function" then
-            local ok2, mapId = pcall(zdb.GetUiMapIdByAreaId, areaId)
-            if ok2 and type(mapId) == "number" and mapId > 0 then
-                return mapId
+    -- Try Questie ZoneDB module if Questie is loaded (memoized so bulk indexing stays fast)
+    if not legacyZoneDBChecked then
+        legacyZoneDBChecked = true
+        if _G.QuestieLoader and _G.QuestieLoader.ImportModule then
+            local ok, zdb = pcall(_G.QuestieLoader.ImportModule, _G.QuestieLoader, "ZoneDB")
+            if ok and type(zdb) == "table" and type(zdb.GetUiMapIdByAreaId) == "function" then
+                legacyZoneDB = zdb
             end
+        end
+    end
+    if legacyZoneDB then
+        local ok2, mapId = pcall(legacyZoneDB.GetUiMapIdByAreaId, areaId)
+        if ok2 and type(mapId) == "number" and mapId > 0 then
+            areaToUiMap = areaToUiMap or {}
+            areaToUiMap[areaId] = mapId
+            return mapId
         end
     end
     return nil
@@ -207,6 +303,49 @@ function QDB:IsBreadcrumb(questId)
     return type(info.breadcrumbForQuestId) == "number" and info.breadcrumbForQuestId > 0
 end
 
+function QDB:IsTradeSkillQuest(questId)
+    local info = self:GetQuestInfo(questId)
+    if not info then return false end
+    return TRADESKILL_SORTS[info.zoneOrSort] == true
+end
+
+function QDB:IsEventQuest(questId)
+    local info = self:GetQuestInfo(questId)
+    if not info then return false end
+    return EVENT_SORTS[info.zoneOrSort] == true
+end
+
+function QDB:MatchesPlayerRaceAndClass(questId)
+    local info = self:GetQuestInfo(questId)
+    if not info then return true end
+
+    local reqRaces = tonumber(info.requiredRaces) or 0
+    if reqRaces > 0 and bit and bit.band and bit.lshift and UnitRace then
+        local _, raceFile, raceID = UnitRace("player")
+        raceID = RA:SafeNum(raceID) or (raceFile and RACE_ID_BY_FILE[raceFile])
+        if raceID and raceID >= 1 and raceID <= 30 then
+            local mask = bit.lshift(1, raceID - 1)
+            if bit.band(reqRaces, mask) == 0 then
+                return false
+            end
+        end
+    end
+
+    local reqClasses = tonumber(info.requiredClasses) or 0
+    if reqClasses > 0 and bit and bit.band and bit.lshift and UnitClass then
+        local _, classFile, classID = UnitClass("player")
+        classID = RA:SafeNum(classID) or (classFile and CLASS_ID_BY_FILE[classFile])
+        if classID and classID >= 1 and classID <= 30 then
+            local mask = bit.lshift(1, classID - 1)
+            if bit.band(reqClasses, mask) == 0 then
+                return false
+            end
+        end
+    end
+
+    return true
+end
+
 function QDB:GetPreReqs(questId)
     local info = self:GetQuestInfo(questId)
     if not info then return nil, nil end
@@ -230,101 +369,6 @@ function QDB:GetNextQuestInChain(questId)
         return info.nextQuestInChain
     end
     return nil
-end
-
-function QDB:GetStarterLocation(questId)
-    questId = tonumber(questId)
-    if not questId or questId <= 0 or not self:IsAvailable() then return nil end
-
-    local cached = starterCache[questId]
-    if cached ~= nil then
-        return cached ~= false and cached or nil
-    end
-
-    local startedBy = SafeGet(questEntity, questId, "startedBy")
-    local result
-    if type(startedBy) == "table" then
-        -- startedBy = { npcIds?, objectIds?, itemIds? }
-        local npcs = startedBy[1]
-        if type(npcs) == "table" and #npcs > 0 and npcEntity then
-            local factionChar = UnitFactionGroup("player") == "Horde" and "H" or "A"
-            for _, npcId in ipairs(npcs) do
-                local friendly = SafeGet(npcEntity, npcId, "friendlyToFaction")
-                if not friendly or friendly == "" or friendly:find(factionChar, 1, true) then
-                    local spawns = SafeGet(npcEntity, npcId, "spawns")
-                    local npcName = SafeGet(npcEntity, npcId, "name")
-                    if type(spawns) == "table" then
-                        for areaId, coords in pairs(spawns) do
-                            local mapId = self:AreaToUiMapID(areaId)
-                            if mapId and type(coords) == "table" and coords[1] then
-                                local c = coords[1]
-                                local x, y = tonumber(c[1]), tonumber(c[2])
-                                if x and y and x >= 0 and y >= 0 then
-                                    result = {
-                                        kind = "npc",
-                                        id = npcId,
-                                        name = npcName or ("NPC #" .. npcId),
-                                        mapID = mapId,
-                                        x = x,
-                                        y = y,
-                                    }
-                                    break
-                                end
-                            end
-                        end
-                    end
-                    if result then break end
-                end
-            end
-        end
-
-        if not result then
-            local objs = startedBy[2]
-            if type(objs) == "table" and #objs > 0 and objectEntity then
-                for _, objId in ipairs(objs) do
-                    local spawns = SafeGet(objectEntity, objId, "spawns")
-                    local objName = SafeGet(objectEntity, objId, "name")
-                    if type(spawns) == "table" then
-                        for areaId, coords in pairs(spawns) do
-                            local mapId = self:AreaToUiMapID(areaId)
-                            if mapId and type(coords) == "table" and coords[1] then
-                                local c = coords[1]
-                                local x, y = tonumber(c[1]), tonumber(c[2])
-                                if x and y and x >= 0 and y >= 0 then
-                                    result = {
-                                        kind = "object",
-                                        id = objId,
-                                        name = objName or ("Object #" .. objId),
-                                        mapID = mapId,
-                                        x = x,
-                                        y = y,
-                                    }
-                                    break
-                                end
-                            end
-                        end
-                    end
-                    if result then break end
-                end
-            end
-        end
-
-        if not result then
-            local items = startedBy[3]
-            if type(items) == "table" and #items > 0 and itemEntity then
-                local itemId = items[1]
-                local itemName = SafeGet(itemEntity, itemId, "name") or RA:GetItemName(itemId)
-                result = {
-                    kind = "item",
-                    id = itemId,
-                    name = itemName or ("Item #" .. itemId),
-                }
-            end
-        end
-    end
-
-    starterCache[questId] = result or false
-    return result
 end
 
 -- Pick the best (areaId -> uiMapID, x, y) coordinate from a QuestieDB spawns table,
@@ -359,6 +403,98 @@ local function PickBestSpawn(self, spawns, preferMapID, refX, refY)
         end
     end
     return bestMap, bestX, bestY
+end
+
+function QDB:GetStarterLocation(questId, preferMapID, refX, refY)
+    questId = tonumber(questId)
+    if not questId or questId <= 0 or not self:IsAvailable() then return nil end
+
+    if not preferMapID then
+        local cached = starterCache[questId]
+        if cached ~= nil then
+            return cached ~= false and cached or nil
+        end
+    end
+
+    local startedBy = SafeGet(questEntity, questId, "startedBy")
+    local result, fallback = nil, nil
+    if type(startedBy) == "table" then
+        -- startedBy = { npcIds?, objectIds?, itemIds? }
+        local npcs = startedBy[1]
+        if type(npcs) == "table" and #npcs > 0 and npcEntity then
+            local factionChar = (UnitFactionGroup and UnitFactionGroup("player") == "Horde") and "H" or "A"
+            for _, npcId in ipairs(npcs) do
+                local friendly = SafeGet(npcEntity, npcId, "friendlyToFaction")
+                if not friendly or friendly == "" or friendly:find(factionChar, 1, true) then
+                    local spawns = SafeGet(npcEntity, npcId, "spawns")
+                    local mapId, x, y = PickBestSpawn(self, spawns, preferMapID, refX, refY)
+                    if mapId and x and y then
+                        local npcName = SafeGet(npcEntity, npcId, "name")
+                        local entry = {
+                            kind = "npc",
+                            id = npcId,
+                            name = npcName or ("NPC #" .. npcId),
+                            mapID = mapId,
+                            x = x,
+                            y = y,
+                        }
+                        if not preferMapID or mapId == preferMapID then
+                            result = entry
+                            break
+                        elseif not fallback then
+                            fallback = entry
+                        end
+                    end
+                end
+            end
+        end
+
+        if not result then
+            local objs = startedBy[2]
+            if type(objs) == "table" and #objs > 0 and objectEntity then
+                for _, objId in ipairs(objs) do
+                    local spawns = SafeGet(objectEntity, objId, "spawns")
+                    local mapId, x, y = PickBestSpawn(self, spawns, preferMapID, refX, refY)
+                    if mapId and x and y then
+                        local objName = SafeGet(objectEntity, objId, "name")
+                        local entry = {
+                            kind = "object",
+                            id = objId,
+                            name = objName or ("Object #" .. objId),
+                            mapID = mapId,
+                            x = x,
+                            y = y,
+                        }
+                        if not preferMapID or mapId == preferMapID then
+                            result = entry
+                            break
+                        elseif not fallback then
+                            fallback = entry
+                        end
+                    end
+                end
+            end
+        end
+
+        if not result and not fallback then
+            local items = startedBy[3]
+            if type(items) == "table" and #items > 0 and itemEntity then
+                local itemId = items[1]
+                local itemName = SafeGet(itemEntity, itemId, "name") or RA:GetItemName(itemId)
+                result = {
+                    kind = "item",
+                    id = itemId,
+                    name = itemName or ("Item #" .. itemId),
+                }
+            end
+        end
+    end
+
+    result = result or fallback
+    if not preferMapID then
+        starterCache[questId] = result or false
+    end
+    return result
 end
 
 function QDB:GetFinisherLocation(questId, preferMapID, refX, refY)
@@ -612,8 +748,193 @@ function QDB:GetObjectiveLocations(questId, preferMapID, refX, refY)
     return #out > 0 and out or nil
 end
 
+--------------------------------------------------------------------------------
+-- Asynchronous per-uiMapID quest starter index (for standalone Dynamic Zone mode)
+--------------------------------------------------------------------------------
+
+function QDB:IsZoneIndexReady()
+    return zoneIndexReady
+end
+
+function QDB:IsZoneIndexBuilding()
+    return zoneIndexBuilding
+end
+
+function QDB:GetZoneIndexProgress()
+    return zoneIndexDone, zoneIndexTotal
+end
+
+function QDB:GetZoneQuestIds(uiMapID)
+    if not (zoneIndexReady and uiMapID) then return nil end
+    return zoneIndex[uiMapID]
+end
+
+local function CollectAllQuestIds()
+    if not questEntity then return nil end
+    if type(questEntity.GetAllIds) == "function" then
+        local ok, raw = pcall(questEntity.GetAllIds, false)
+        if ok and type(raw) == "table" then
+            if #raw > 0 then
+                -- Copy read-only shared list so we never mutate LibQuestieDB internals
+                local out = {}
+                for i = 1, #raw do
+                    local id = tonumber(raw[i])
+                    if id and id > 0 then out[#out + 1] = id end
+                end
+                return out
+            else
+                -- Some builds return a hashmap when argument is ignored
+                local out = {}
+                for k, v in pairs(raw) do
+                    local id = (type(k) == "number" and v) and k or tonumber(v)
+                    if id and id > 0 then out[#out + 1] = id end
+                end
+                if #out > 0 then return out end
+            end
+        end
+    end
+    if type(questEntity.GetAllIds) == "function" then
+        local ok, hmap = pcall(questEntity.GetAllIds, true)
+        if ok and type(hmap) == "table" then
+            local out = {}
+            for qid in pairs(hmap) do
+                if type(qid) == "number" and qid > 0 then
+                    out[#out + 1] = qid
+                end
+            end
+            if #out > 0 then return out end
+        end
+    end
+    return nil
+end
+
+function QDB:EnsureZoneIndexAsync(onDone)
+    if zoneIndexReady then
+        if onDone then pcall(onDone) end
+        return true
+    end
+    if not self:IsAvailable() then
+        return false
+    end
+    if onDone then
+        zoneIndexCallbacks[#zoneIndexCallbacks + 1] = onDone
+    end
+    if zoneIndexBuilding then
+        return true
+    end
+
+    local allIds = CollectAllQuestIds()
+    if not allIds or #allIds == 0 then
+        zoneIndexReady = true
+        zoneIndexDone = 0
+        zoneIndexTotal = 0
+        local cbs = zoneIndexCallbacks
+        zoneIndexCallbacks = {}
+        for i = 1, #cbs do pcall(cbs[i]) end
+        return false
+    end
+
+    wipe(zoneIndex)
+    zoneIndexBuilding = true
+    zoneIndexDone = 0
+    zoneIndexTotal = #allIds
+
+    local factionChar = (UnitFactionGroup and UnitFactionGroup("player") == "Horde") and "H" or "A"
+    local cursor = 0
+    local BATCH = 350
+
+    local function AddToMap(mapId, qid, seenMaps)
+        if not mapId or seenMaps[mapId] then return end
+        seenMaps[mapId] = true
+        local bucket = zoneIndex[mapId]
+        if not bucket then
+            bucket = {}
+            zoneIndex[mapId] = bucket
+        end
+        bucket[#bucket + 1] = qid
+    end
+
+    local function ProcessBatch()
+        local processed = 0
+        while cursor < zoneIndexTotal and processed < BATCH do
+            cursor = cursor + 1
+            processed = processed + 1
+            local qid = allIds[cursor]
+            local startedBy = SafeGet(questEntity, qid, "startedBy")
+            if type(startedBy) == "table" then
+                local seenMaps = {}
+                local addedAny = false
+                local npcs = startedBy[1]
+                if type(npcs) == "table" and #npcs > 0 and npcEntity then
+                    for i = 1, #npcs do
+                        local npcId = npcs[i]
+                        local friendly = SafeGet(npcEntity, npcId, "friendlyToFaction")
+                        if not friendly or friendly == "" or friendly:find(factionChar, 1, true) then
+                            local spawns = SafeGet(npcEntity, npcId, "spawns")
+                            if type(spawns) == "table" then
+                                for areaId in pairs(spawns) do
+                                    local mapId = self:AreaToUiMapID(areaId)
+                                    if mapId then
+                                        AddToMap(mapId, qid, seenMaps)
+                                        addedAny = true
+                                    end
+                                end
+                            end
+                        end
+                    end
+                end
+                local objs = startedBy[2]
+                if type(objs) == "table" and #objs > 0 and objectEntity then
+                    for i = 1, #objs do
+                        local spawns = SafeGet(objectEntity, objs[i], "spawns")
+                        if type(spawns) == "table" then
+                            for areaId in pairs(spawns) do
+                                local mapId = self:AreaToUiMapID(areaId)
+                                if mapId then
+                                    AddToMap(mapId, qid, seenMaps)
+                                    addedAny = true
+                                end
+                            end
+                        end
+                    end
+                end
+                if not addedAny then
+                    local zos = SafeGet(questEntity, qid, "zoneOrSort")
+                    if type(zos) == "number" and zos > 0 then
+                        local items = startedBy[3]
+                        if type(items) == "table" and #items > 0 then
+                            local mapId = self:AreaToUiMapID(zos)
+                            if mapId then AddToMap(mapId, qid, seenMaps) end
+                        end
+                    end
+                end
+            end
+        end
+
+        zoneIndexDone = cursor
+        if cursor < zoneIndexTotal then
+            C_Timer.After(0, ProcessBatch)
+        else
+            zoneIndexBuilding = false
+            zoneIndexReady = true
+            RA:Debug("QuestDBBridge indexed %d quests across zones", zoneIndexTotal)
+            local cbs = zoneIndexCallbacks
+            zoneIndexCallbacks = {}
+            for i = 1, #cbs do pcall(cbs[i]) end
+        end
+    end
+
+    C_Timer.After(0, ProcessBatch)
+    return true
+end
+
 function QDB:ClearCache()
     wipe(infoCache)
     wipe(starterCache)
     wipe(objectiveCache)
+    wipe(zoneIndex)
+    zoneIndexReady = false
+    zoneIndexBuilding = false
+    zoneIndexDone = 0
+    zoneIndexTotal = 0
 end

@@ -177,7 +177,7 @@ local function UpdateArrowTick(dt)
 
     local guide = RA.SyncEngine:GetActiveGuide()
     local step, state, isCatchUp = RA.SyncEngine:GetCurrentStep()
-    if not guide or not step then
+    if not guide then
         frame:Hide()
         return
     end
@@ -189,15 +189,37 @@ local function UpdateArrowTick(dt)
         return
     end
 
+    local T = RA.Theme
+    if not step then
+        if guide.isStandalone then
+            frame:Show()
+            local sum = RA.SyncEngine:GetRouteSummary()
+            if sum and sum.indexing then
+                SetStatusBadge("INDEXING...", T.Colors.accent)
+                frame.zoneText:SetText("Scanning QuestieDB")
+            elseif guide.standaloneMode == "zone" and not (sum and sum.noQuestDB) then
+                SetStatusBadge("ZONE CLEAR", T.Colors.green)
+                frame.zoneText:SetText("Travel to a new zone")
+            else
+                SetStatusBadge("NO QUESTS", T.Colors.textMuted)
+                frame.zoneText:SetText("Accept quests or /ra zone")
+            end
+            frame.distText:SetText("")
+            frame.titleText:SetText(cfg.showTitle and guide.name or "")
+            return
+        end
+        frame:Hide()
+        return
+    end
+
     frame:Show()
 
-    local T = RA.Theme
     local wp = RA.SyncEngine:GetActiveWaypointForStep(step, state)
     local actionLabel = GetShortActionText(step, state, wp)
 
     -- Check guide completion
     local curIdx = RA.SyncEngine:GetCurrentStepIndex()
-    if not isCatchUp and curIdx == #guide.steps and state and (state.status == "DONE" or state.status == "SKIPPED") then
+    if not guide.isStandalone and not isCatchUp and curIdx == #guide.steps and state and (state.status == "DONE" or state.status == "SKIPPED") then
         SetStatusBadge("GUIDE COMPLETE", T.Colors.green)
         frame.distText:SetText("")
         frame.titleText:SetText(guide.name)
@@ -429,15 +451,35 @@ function GA:Initialize()
                 RA:Print(RA.db.profile.arrow.locked and "Arrow locked." or "Arrow unlocked.")
             end,
         }
-        items[#items + 1] = {
-            text = RA.SyncEngine:GetRouteMode() == "smart"
-                and "Switch to Sequential Order"
-                or "Switch to Smart Batch Route",
-            color = T.Colors.gold,
-            onClick = function()
-                RA.SyncEngine:ToggleRouteMode()
-            end,
-        }
+        if RA.SyncEngine:IsStandaloneMode() then
+            local alt = RA.SyncEngine:GetStandaloneMode() == "zone" and "questlog" or "zone"
+            items[#items + 1] = {
+                text = alt == "questlog" and "Switch to Quest Log Only" or "Switch to Zone Auto-Router",
+                color = T.Colors.gold,
+                onClick = function()
+                    RA.SyncEngine:SetGuideSource(alt, true)
+                end,
+            }
+            if RA.RXPAdapter:GetGuideCount() > 0 then
+                items[#items + 1] = {
+                    text = "Open Guide Picker (/ra pick)",
+                    color = T.Colors.cyan,
+                    onClick = function()
+                        if RA.GuidePicker then RA.GuidePicker:Show() end
+                    end,
+                }
+            end
+        else
+            items[#items + 1] = {
+                text = RA.SyncEngine:GetRouteMode() == "smart"
+                    and "Switch to Sequential Order"
+                    or "Switch to Smart Batch Route",
+                color = T.Colors.gold,
+                onClick = function()
+                    RA.SyncEngine:ToggleRouteMode()
+                end,
+            }
+        end
         items[#items + 1] = {
             text = "Run Smart Sync",
             color = T.Colors.accent,

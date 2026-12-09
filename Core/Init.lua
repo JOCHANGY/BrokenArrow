@@ -425,7 +425,28 @@ local function FinishBootstrap()
         RA.SlashCommands:Initialize()
     end
 
-    -- Wait slightly for RXPGuides to finish unpacking cached/imported paid guides
+    -- Wait briefly for RXPGuides only when it is actually installed/loaded;
+    -- standalone QuestieDB / Quest Log mode boots immediately with zero polling delay.
+    local hasRXP = (_G.RXP ~= nil)
+        or (C_AddOns and C_AddOns.IsAddOnLoaded and C_AddOns.IsAddOnLoaded("RXPGuides"))
+        or (_G.IsAddOnLoaded and _G.IsAddOnLoaded("RXPGuides"))
+
+    if not hasRXP then
+        C_Timer.After(0.10, function()
+            if not RA.HBD and LibStub then
+                RA.HBD = LibStub("HereBeDragons-2.0", true)
+            end
+            if RA.QuestDBBridge then
+                RA.QuestDBBridge:IsAvailable()
+            end
+            if RA.SyncEngine then
+                RA.SyncEngine:OnGuidesAvailable()
+            end
+            RA:RequestRefresh("BOOT_STANDALONE", true)
+        end)
+        return
+    end
+
     local function WaitForRXPGuides()
         bootAttempts = bootAttempts + 1
         local count = RA.RXPAdapter and RA.RXPAdapter:RefreshIndex() or 0
@@ -513,6 +534,9 @@ eventFrame:SetScript("OnEvent", function(_, event, arg1, arg2, arg3)
     if event == "PLAYER_LOGIN" then
         if initialized then return end
         initialized = true
+        if not RA.HBD and LibStub then
+            RA.HBD = LibStub("HereBeDragons-2.0", true)
+        end
         if RA.SavedVars then
             RA.SavedVars:Initialize()
         end

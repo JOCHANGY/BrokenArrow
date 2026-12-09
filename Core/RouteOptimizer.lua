@@ -777,6 +777,7 @@ local function CreateStopObject(tasks, isPreview, playerPos)
             taskKey = t.taskKey,
             stepIndex = t.stepIndex,
             isExtraLog = t.isExtraLog == true,
+            isDynamicZone = t.isDynamicZone == true,
             queueReason = t.queueReason,
             waypoint = t.wp,
             sourceStep = t.sourceStep,
@@ -989,7 +990,732 @@ local function ClusterTasks(tasks, cfg, isPreview, playerPos)
 end
 
 --------------------------------------------------------------------------------
--- Main entry point: BuildOptimalRoute
+-- Shared 3-stage stop ordering, hysteresis, preview clustering & stats
+--------------------------------------------------------------------------------
+
+local function OrderAndFinalizeStops(self, readyTasks, queuedCandidates, pendingTurnInAnchors, playerPos, fallbackStart, cfg, reason, extraLogCount, frontierIdx, extraFields)
+    local hubSweepRadius = RA:Clamp(tonumber(cfg.hubSweepRadius) or 220, 40, 500)
+    local showPreview = cfg.showQueuedPreview ~= false
+    local hysteresisYards = RA:Clamp(tonumber(cfg.hysteresisYards) or 65, 0, 250)
+
+    local allStops = ClusterTasks(readyTasks, cfg, false, playerPos)
+    local routeStart = playerPos or fallbackStart or (allStops[1] and allStops[1].primaryWaypoint)
+
+    local isHubPhase = { HUB = true, ACCEPT = true, TURNIN = true, HUB_UTIL = true, TOWN = true }
+
+    local nearHubCount = 0
+    local hasFieldObj = false
+    for i = 1, #allStops do
+        local s = allStops[i]
+        if s.stopPhase == "OBJECTIVE" then hasFieldObj = true end
+        if isHubPhase[s.stopPhase] and routeStart and s.primaryWaypoint then
+            local d = self:DistanceYards(routeStart, s.primaryWaypoint)
+            if d and d <= 120 then
+                nearHubCount = nearHubCount + 1
+            end
+        end
+    end
+
+    local stage1Stops, stage1Set = {}, {}
+    local sweepLimit = (nearHubCount > 0 or not hasFieldObj) and hubSweepRadius or 100
+    local chainLimit = math.max(sweepLimit, 320)
+
+    if routeStart then
+        for i = 1, #allStops do
+            local s = allStops[i]
+            if isHubPhase[s.stopPhase] and s.primaryWaypoint then
+                local d = self:DistanceYards(routeStart, s.primaryWaypoint)
+                if d and d <= sweepLimit then
+                    stage1Stops[#stage1Stops + 1] = s
+                    stage1Set[s] = true
+                end
+            end
+        end
+        if nearHubCount > 0 and #stage1Stops > 0 then
+            local expanded = true
+            while expanded do
+                expanded = false
+                for i = 1, #allStops do
+                    local s = allStops[i]
+                    if not stage1Set[s] and isHubPhase[s.stopPhase] and s.primaryWaypoint then
+                        local dStart = self:DistanceYards(routeStart, s.primaryWaypoint)
+                        if dStart and dStart <= chainLimit then
+                            for j = 1, #stage1Stops do
+                                local hop = self:DistanceYards(stage1Stops[j].primaryWaypoint, s.primaryWaypoint)
+                                if hop and hop <= 140 then
+                                    stage1Stops[#stage1Stops + 1] = s
+                                    stage1Set[s] = true
+                                    expanded = true
+                                    break
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+
+    local fieldStops, returnTurnIns = {}, {}
+    for i = 1, #allStops do
+        local s = allStops[i]
+        if not stage1Set[s] then
+            if s.stopPhase == "TURNIN" then
+                returnTurnIns[#returnTurnIns + 1] = s
+            else
+                fieldStops[#fieldStops + 1] = s
+            end
+        end
+    end
+
+    if #fieldStops == 0 and #returnTurnIns > 0 then
+        fieldStops = returnTurnIns
+        returnTurnIns = {}
+    end
+
+    local fieldPts = {}
+    for i = 1, #fieldStops do
+        if fieldStops[i].primaryWaypoint then fieldPts[#fieldPts + 1] = fieldStops[i].primaryWaypoint end
+    end
+    local fieldCentroid = #fieldPts > 0 and ComputeCentroid(fieldPts) or nil
+    stage1Stops = self:SolveOpenTSP(stage1Stops, routeStart, fieldCentroid, fieldCentroid and 0.25 or 0, true)
+
+    local stage1End = (#stage1Stops > 0 and stage1Stops[#stage1Stops].primaryWaypoint) or routeStart
+
+    local returnPts = {}
+    for i = 1, #returnTurnIns do
+        if returnTurnIns[i].primaryWaypoint then returnPts[#returnPts + 1] = returnTurnIns[i].primaryWaypoint end
+    end
+    for i = 1, #pendingTurnInAnchors do
+        returnPts[#returnPts + 1] = pendingTurnInAnchors[i]
+    end
+    local returnAnchor = #returnPts > 0 and ComputeCentroid(returnPts) or nil
+
+    fieldStops = self:SolveOpenTSP(fieldStops, stage1End, returnAnchor, returnAnchor and 0.70 or 0, false)
+
+    -- Splice any pure TURNIN stop lying directly along a field leg (detour <= 90 yd)
+    local remainingTurnIns = {}
+    for i = 1, #returnTurnIns do
+        local tStop = returnTurnIns[i]
+        local tWP = tStop.primaryWaypoint
+        local bestIdx, bestDetour = nil, nil
+        if tWP and #fieldStops >= 1 then
+            for pos = 1, #fieldStops do
+                local prevWP = (pos == 1) and stage1End or fieldStops[pos - 1].primaryWaypoint
+                local nextWP = fieldStops[pos].primaryWaypoint
+                if prevWP and nextWP then
+                    local direct = self:DistanceYards(prevWP, nextWP)
+                    local viaA = self:DistanceYards(prevWP, tWP)
+                    local viaB = self:DistanceYards(tWP, nextWP)
+                    if direct and viaA and viaB then
+                        local detour = (viaA + viaB) - direct
+                        if detour <= 90 and (not bestDetour or detour < bestDetour) then
+                            bestDetour = detour
+                            bestIdx = pos
+                        end
+                    end
+                end
+            end
+        end
+        if bestIdx then
+            table.insert(fieldStops, bestIdx, tStop)
+        else
+            remainingTurnIns[#remainingTurnIns + 1] = tStop
+        end
+    end
+
+    local stage2End = (#fieldStops > 0 and fieldStops[#fieldStops].primaryWaypoint) or stage1End
+    remainingTurnIns = self:SolveOpenTSP(remainingTurnIns, stage2End, nil, 0, true)
+
+    local ordered = {}
+    for i = 1, #stage1Stops do ordered[#ordered + 1] = stage1Stops[i] end
+    for i = 1, #fieldStops do ordered[#ordered + 1] = fieldStops[i] end
+    for i = 1, #remainingTurnIns do ordered[#ordered + 1] = remainingTurnIns[i] end
+
+    if reason == "MOVED" and lastPrimaryStopKey and #ordered >= 2 and ordered[1].stopKey ~= lastPrimaryStopKey and playerPos then
+        local newFirst = ordered[1]
+        local newFirstDist = newFirst.primaryWaypoint and self:DistanceYards(playerPos, newFirst.primaryWaypoint) or 99999
+        local enteredNewHub = isHubPhase[newFirst.stopPhase] and newFirstDist <= 110
+        if not enteredNewHub then
+            local prevIdx = nil
+            for i = 2, #ordered do
+                if ordered[i].stopKey == lastPrimaryStopKey then
+                    prevIdx = i
+                    break
+                end
+            end
+            if prevIdx then
+                local prevStop = ordered[prevIdx]
+                local prevDist = prevStop.primaryWaypoint and self:DistanceYards(playerPos, prevStop.primaryWaypoint) or 99999
+                local directGain = prevDist - newFirstDist
+                if hysteresisYards > 0 and directGain < hysteresisYards then
+                    table.remove(ordered, prevIdx)
+                    table.insert(ordered, 1, prevStop)
+                end
+            end
+        end
+    end
+
+    local totalDist = 0
+    local prevWP = playerPos
+    for i = 1, #ordered do
+        local s = ordered[i]
+        s.stopOrder = i
+        if playerPos and s.primaryWaypoint then
+            s.distYards = self:DistanceYards(playerPos, s.primaryWaypoint)
+        end
+        if prevWP and s.primaryWaypoint then
+            local leg = self:DistanceYards(prevWP, s.primaryWaypoint)
+            s.legYards = leg
+            if leg then totalDist = totalDist + leg end
+            prevWP = s.primaryWaypoint
+        elseif s.primaryWaypoint then
+            prevWP = s.primaryWaypoint
+        end
+    end
+
+    lastPrimaryStopKey = ordered[1] and ordered[1].stopKey or nil
+
+    local queuedStops = {}
+    if showPreview and #queuedCandidates > 0 then
+        local rawQueued = ClusterTasks(queuedCandidates, cfg, true, playerPos)
+        local qStart = prevWP or routeStart
+        local qField, qTurn = {}, {}
+        for i = 1, #rawQueued do
+            local s = rawQueued[i]
+            local isTurnOnly = true
+            for j = 1, #s.segments do
+                if s.segments[j].kind ~= "TURNIN" then isTurnOnly = false break end
+            end
+            if isTurnOnly then qTurn[#qTurn + 1] = s else qField[#qField + 1] = s end
+        end
+        local qTurnCentroidPts = {}
+        for i = 1, #qTurn do
+            if qTurn[i].primaryWaypoint then qTurnCentroidPts[#qTurnCentroidPts + 1] = qTurn[i].primaryWaypoint end
+        end
+        local qAnchor = #qTurnCentroidPts > 0 and ComputeCentroid(qTurnCentroidPts) or nil
+        qField = self:SolveOpenTSP(qField, qStart, qAnchor, qAnchor and 0.65 or 0, false)
+        local qMid = (#qField > 0 and qField[#qField].primaryWaypoint) or qStart
+        qTurn = self:SolveOpenTSP(qTurn, qMid, nil, 0, true)
+
+        local MAX_PREVIEW = 6
+        for i = 1, #qField do
+            if #queuedStops >= MAX_PREVIEW then break end
+            queuedStops[#queuedStops + 1] = qField[i]
+        end
+        for i = 1, #qTurn do
+            if #queuedStops >= MAX_PREVIEW then break end
+            queuedStops[#queuedStops + 1] = qTurn[i]
+        end
+        for i = 1, #queuedStops do
+            queuedStops[i].stopOrder = #ordered + i
+        end
+    end
+
+    local qSet = {}
+    local totalQ, nAcc, nTurn, nObj = 0, 0, 0, 0
+    for i = 1, #readyTasks do
+        local t = readyTasks[i]
+        if t.questId and not qSet[t.questId] then
+            qSet[t.questId] = true
+            totalQ = totalQ + 1
+        end
+        if t.phase == "ACCEPT" then nAcc = nAcc + 1
+        elseif t.phase == "TURNIN" then nTurn = nTurn + 1
+        elseif t.phase == "OBJECTIVE" then nObj = nObj + 1
+        end
+    end
+
+    local out = {
+        stops = ordered,
+        queued = queuedStops,
+        readyTasks = readyTasks,
+        totalQuests = totalQ,
+        readyAccepts = nAcc,
+        readyTurnIns = nTurn,
+        activeObjectives = nObj,
+        extraLogCount = extraLogCount or 0,
+        totalDistance = totalDist,
+        frontierIdx = frontierIdx or 1,
+    }
+    if extraFields then
+        for k, v in pairs(extraFields) do
+            out[k] = v
+        end
+    end
+    return out
+end
+
+-- Resolve standalone tasks for a single active quest in the player's quest log
+local function BuildStandaloneLogTasksForQuest(self, q, anchorPos, allowNoWaypoint, showPreview, queuedCandidates, pendingTurnInAnchors)
+    local QS = RA.QuestState
+    local QDB = RA.QuestDBBridge
+    local qid = q.questId
+    local diff, qLvl = QS:GetQuestDifficulty(qid)
+    local pMap = anchorPos and anchorPos.mapID
+    local pX = anchorPos and anchorPos.x
+    local pY = anchorPos and anchorPos.y
+    local tasks = {}
+
+    if q.ready then
+        local wp, tNames = FindLocationInOtherGuides(qid, true)
+        local finName = nil
+        if not wp and QDB and QDB:IsAvailable() then
+            local loc = QDB:GetFinisherLocation(qid, pMap, pX, pY)
+            if loc then
+                wp = MakeWaypointFromLoc(loc, q.title)
+                finName = loc.name
+                if loc.kind == "npc" and loc.name then tNames = { loc.name } end
+            end
+        end
+        if not wp then
+            wp = GetCMapNextWaypoint(qid)
+        end
+        if wp or allowNoWaypoint then
+            local synthSeg = {
+                key = "sa:turnin:" .. qid,
+                kind = "TURNIN",
+                tag = "turnin",
+                questId = qid,
+                text = finName and ("Turn in " .. q.title .. " to " .. finName) or ("Turn in " .. q.title),
+                actionable = true,
+                waypoint = wp,
+            }
+            tasks[#tasks + 1] = {
+                taskKey = synthSeg.key,
+                phase = "TURNIN",
+                kind = "TURNIN",
+                questId = qid,
+                seg = synthSeg,
+                segState = {
+                    done = false,
+                    skipped = false,
+                    badge = "READY",
+                    difficulty = diff,
+                    questLevel = qLvl or q.level,
+                },
+                wp = wp,
+                targetNames = tNames,
+                isExtraLog = true,
+            }
+        end
+        return tasks
+    end
+
+    local logObjs = QS:GetObjectives(qid)
+    local dbLocs = (QDB and QDB:IsAvailable()) and QDB:GetObjectiveLocations(qid, pMap, pX, pY) or nil
+    if dbLocs and #dbLocs > 0 then
+        for oIdx = 1, #dbLocs do
+            local loc = dbLocs[oIdx]
+            local matchedLog, matchedIndex = nil, 0
+            if logObjs then
+                local needle = (loc.text or loc.targetName or ""):lower()
+                if needle ~= "" then
+                    for li = 1, #logObjs do
+                        local lt = (RA:SafeStr(logObjs[li].text) or ""):lower()
+                        if lt ~= "" and (lt:find(needle, 1, true) or needle:find(lt:gsub(":?%s*%d+/%d+.*$", ""), 1, true)) then
+                            matchedLog = logObjs[li]
+                            matchedIndex = li
+                            break
+                        end
+                    end
+                end
+                if not matchedLog and logObjs[oIdx] then
+                    matchedLog = logObjs[oIdx]
+                    matchedIndex = oIdx
+                end
+            end
+            if not (matchedLog and matchedLog.finished == true) then
+                local wp = MakeWaypointFromLoc(loc, q.title)
+                if wp or allowNoWaypoint then
+                    local _, cur, req, objText = QS:GetObjectiveStatus(qid, matchedIndex, nil)
+                    local pText = (req and req > 1) and string.format("%d/%d", cur or 0, req) or (req == 1 and "0/1" or nil)
+                    local synthSeg = {
+                        key = "sa:obj:" .. qid .. ":" .. oIdx,
+                        kind = "OBJECTIVE",
+                        tag = "complete",
+                        questId = qid,
+                        objIndex = matchedIndex,
+                        text = objText or loc.text or q.title,
+                        actionable = true,
+                        waypoint = wp,
+                    }
+                    tasks[#tasks + 1] = {
+                        taskKey = synthSeg.key,
+                        phase = "OBJECTIVE",
+                        kind = "OBJECTIVE",
+                        questId = qid,
+                        seg = synthSeg,
+                        segState = {
+                            done = false,
+                            skipped = false,
+                            cur = cur,
+                            req = req,
+                            progressText = pText,
+                            objText = objText,
+                            difficulty = diff,
+                            questLevel = qLvl or q.level,
+                        },
+                        wp = wp,
+                        targetNames = loc.targetName and { loc.targetName } or nil,
+                        isExtraLog = true,
+                    }
+                end
+            end
+        end
+    end
+
+    if #tasks == 0 then
+        local wp, tNames = FindLocationInOtherGuides(qid, false)
+        if not wp then wp = GetCMapNextWaypoint(qid) end
+        if wp or allowNoWaypoint then
+            local _, cur, req, objText = QS:GetObjectiveStatus(qid, 0, nil)
+            local pText = (req and req > 1) and string.format("%d/%d", cur or 0, req) or nil
+            local synthSeg = {
+                key = "sa:obj:" .. qid .. ":0",
+                kind = "OBJECTIVE",
+                tag = "complete",
+                questId = qid,
+                objIndex = 0,
+                text = objText or ("Complete " .. q.title),
+                actionable = true,
+                waypoint = wp,
+            }
+            tasks[#tasks + 1] = {
+                taskKey = synthSeg.key,
+                phase = "OBJECTIVE",
+                kind = "OBJECTIVE",
+                questId = qid,
+                seg = synthSeg,
+                segState = {
+                    done = false,
+                    skipped = false,
+                    cur = cur,
+                    req = req,
+                    progressText = pText,
+                    difficulty = diff,
+                    questLevel = qLvl or q.level,
+                },
+                wp = wp,
+                targetNames = tNames,
+                isExtraLog = true,
+            }
+        end
+    end
+
+    -- Record finisher anchor & queued turn-in preview for incomplete quests
+    if #tasks > 0 and QDB and QDB:IsAvailable() then
+        local floc = QDB:GetFinisherLocation(qid, pMap, pX, pY)
+        local fwp = floc and MakeWaypointFromLoc(floc, q.title)
+        if fwp and (not anchorPos or SameContinent(anchorPos, fwp)) then
+            pendingTurnInAnchors[#pendingTurnInAnchors + 1] = fwp
+            if showPreview and (not pMap or fwp.mapID == pMap) then
+                queuedCandidates[#queuedCandidates + 1] = {
+                    taskKey = "q:sa:turnin:" .. qid,
+                    phase = "TURNIN",
+                    kind = "TURNIN",
+                    questId = qid,
+                    seg = {
+                        key = "q:sa:turnin:" .. qid,
+                        kind = "TURNIN",
+                        tag = "turnin",
+                        questId = qid,
+                        text = floc.name and ("Turn in " .. q.title .. " to " .. floc.name) or ("Turn in " .. q.title),
+                        actionable = true,
+                        waypoint = fwp,
+                    },
+                    segState = { done = false, skipped = false, difficulty = diff, questLevel = qLvl or q.level },
+                    wp = fwp,
+                    queueReason = "AFTER OBJ",
+                    isExtraLog = true,
+                }
+            end
+        end
+    end
+
+    return tasks
+end
+
+--------------------------------------------------------------------------------
+-- Standalone entry point: Dynamic Zone Auto-Router ("zone") & Quest Log ("questlog")
+-- Requires ZERO RestedXP dependency!
+--------------------------------------------------------------------------------
+
+function RO:BuildStandaloneRoute(standaloneMode, reason)
+    local cfg = (RA.db and RA.db.profile and RA.db.profile.routing) or {}
+    local syncCfg = (RA.db and RA.db.profile and RA.db.profile.sync) or {}
+    local QS = RA.QuestState
+    local QDB = RA.QuestDBBridge
+    local Engine = RA.SyncEngine
+
+    local isZoneMode = (standaloneMode == "zone")
+    local maxBatchRadius = RA:Clamp(tonumber(cfg.maxBatchRadius) or 2200, 300, 8000)
+    local showPreview = cfg.showQueuedPreview ~= false
+    local includeGray = cfg.zoneIncludeGray == true
+    local maxLevelAbove = RA:Clamp(tonumber(cfg.zoneMaxLevelAbove) or 3, 0, 15)
+    local includeProf = cfg.zoneIncludeProfessions == true
+    local includeDungeon = cfg.zoneIncludeDungeonQuests == true
+    local includeEvents = cfg.zoneIncludeEvents == true
+    local playerLevel = (UnitLevel and UnitLevel("player")) or 1
+
+    local playerPos = self:GetPlayerPosition()
+    lastCalcPos = playerPos
+    local curMap = (playerPos and playerPos.mapID)
+        or (C_Map and C_Map.GetBestMapForUnit and RA:SafeNum(C_Map.GetBestMapForUnit("player")))
+    local zoneName = "Current Zone"
+    if curMap and C_Map and C_Map.GetMapInfo then
+        local mi = C_Map.GetMapInfo(curMap)
+        if mi and mi.name and mi.name ~= "" then
+            zoneName = mi.name
+        end
+    end
+
+    local readyTasks = {}
+    local deferredFallback = {}
+    local distantFallback = {}
+    local queuedCandidates = {}
+    local pendingTurnInAnchors = {}
+    local seenTaskKeys = {}
+
+    local function PushTask(task, bucket)
+        if seenTaskKeys[task.taskKey] then return end
+        seenTaskKeys[task.taskKey] = true
+        if deferredTasks[task.taskKey] then
+            deferredFallback[#deferredFallback + 1] = task
+            return
+        end
+        bucket[#bucket + 1] = task
+    end
+
+    local hasQDB = QDB and QDB:IsAvailable()
+    local indexing = false
+    local indexDone, indexTotal = 0, 0
+    local zoneCompleted, zoneTotal = 0, 0
+
+    -- 1. Dynamic Zone pickup scan via QuestieDB (with non-blocking async zone index)
+    if isZoneMode and hasQDB and curMap then
+        if not QDB:IsZoneIndexReady() then
+            indexing = true
+            QDB:EnsureZoneIndexAsync(function()
+                RA:RequestRefresh("ZONE_INDEX_READY", true)
+            end)
+            indexDone, indexTotal = QDB:GetZoneIndexProgress()
+        else
+            local candIds = QDB:GetZoneQuestIds(curMap) or {}
+            local availableNear, availableFar = {}, {}
+            for i = 1, #candIds do
+                local qid = candIds[i]
+                local eligible = QDB:MatchesPlayerRaceAndClass(qid)
+                    and not QDB:IsRepeatable(qid)
+                    and (includeDungeon or not QDB:IsDungeonQuest(qid))
+                    and (includeProf or not QDB:IsTradeSkillQuest(qid))
+                    and (includeEvents or not QDB:IsEventQuest(qid))
+                if eligible then
+                    if QS:IsCompleted(qid) then
+                        zoneTotal = zoneTotal + 1
+                        zoneCompleted = zoneCompleted + 1
+                    elseif not (Engine and Engine:IsQuestSkipped(qid)) then
+                        local diff, qLvl = QS:GetQuestDifficulty(qid, playerLevel)
+                        local levelOk = (includeGray or diff ~= "gray")
+                            and (not qLvl or (qLvl - playerLevel) <= maxLevelAbove)
+                        if levelOk then
+                            zoneTotal = zoneTotal + 1
+                            if not QS:IsOnQuest(qid) then
+                                local unlocked = IsAcceptUnlockedNow(qid, nil, nil, nil, nil, nil, nil, syncCfg)
+                                if unlocked then
+                                    local starter = QDB:GetStarterLocation(qid, curMap, playerPos and playerPos.x, playerPos and playerPos.y)
+                                    if starter and starter.kind == "item" and starter.id and RA:GetItemCount(starter.id, false) > 0 then
+                                        local qName = QS:GetQuestName(qid) or ("Quest #" .. qid)
+                                        local wp = playerPos and { mapID = playerPos.mapID, x = playerPos.x, y = playerPos.y, wx = playerPos.wx, wy = playerPos.wy, instance = playerPos.instance } or nil
+                                        availableNear[#availableNear + 1] = {
+                                            dist = 0,
+                                            qid = qid,
+                                            qName = qName,
+                                            diff = diff,
+                                            qLvl = qLvl,
+                                            starter = starter,
+                                            wp = wp,
+                                        }
+                                    elseif starter and starter.mapID == curMap and starter.x and starter.y then
+                                        local qName = QS:GetQuestName(qid) or ("Quest #" .. qid)
+                                        local wp = MakeWaypointFromLoc(starter, qName)
+                                        local d = (playerPos and wp) and (self:DistanceYards(playerPos, wp) or 0) or 0
+                                        local row = {
+                                            dist = d,
+                                            qid = qid,
+                                            qName = qName,
+                                            diff = diff,
+                                            qLvl = qLvl,
+                                            starter = starter,
+                                            wp = wp,
+                                        }
+                                        if d <= maxBatchRadius then
+                                            availableNear[#availableNear + 1] = row
+                                        else
+                                            availableFar[#availableFar + 1] = row
+                                        end
+                                    end
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+
+            local function AddPickupList(list, targetBucket, limit)
+                table.sort(list, function(a, b)
+                    if a.dist ~= b.dist then return a.dist < b.dist end
+                    return a.qid < b.qid
+                end)
+                for i = 1, math.min(#list, limit) do
+                    local r = list[i]
+                    local label
+                    if r.starter.kind == "item" then
+                        label = string.format("Start |cFF4ADE80%s|r from %s", r.qName, r.starter.name or "bag item")
+                    elseif r.starter.name and r.starter.name ~= "" then
+                        label = string.format("Accept |cFF4ADE80%s|r from %s", r.qName, r.starter.name)
+                    else
+                        label = "Accept |cFF4ADE80" .. r.qName .. "|r"
+                    end
+                    local synthSeg = {
+                        key = "zone:accept:" .. r.qid,
+                        kind = "ACCEPT",
+                        tag = "accept",
+                        questId = r.qid,
+                        text = label,
+                        actionable = true,
+                        waypoint = r.wp,
+                    }
+                    PushTask({
+                        taskKey = synthSeg.key,
+                        phase = "ACCEPT",
+                        kind = "ACCEPT",
+                        questId = r.qid,
+                        seg = synthSeg,
+                        segState = {
+                            done = false,
+                            skipped = false,
+                            difficulty = r.diff,
+                            questLevel = r.qLvl,
+                        },
+                        wp = r.wp,
+                        targetNames = (r.starter.kind == "npc" and r.starter.name) and { r.starter.name } or nil,
+                        isDynamicZone = true,
+                    }, targetBucket)
+
+                    if showPreview and targetBucket == readyTasks then
+                        local oLocs = QDB:GetObjectiveLocations(r.qid, curMap, r.wp and r.wp.x, r.wp and r.wp.y)
+                        local firstLoc = oLocs and oLocs[1]
+                        local owp = firstLoc and firstLoc.mapID == curMap and MakeWaypointFromLoc(firstLoc, r.qName)
+                        if owp then
+                            queuedCandidates[#queuedCandidates + 1] = {
+                                taskKey = "q:zone:obj:" .. r.qid,
+                                phase = "OBJECTIVE",
+                                kind = "OBJECTIVE",
+                                questId = r.qid,
+                                seg = {
+                                    key = "q:zone:obj:" .. r.qid,
+                                    kind = "OBJECTIVE",
+                                    tag = "complete",
+                                    questId = r.qid,
+                                    text = firstLoc.text or ("Complete " .. r.qName),
+                                    actionable = true,
+                                    waypoint = owp,
+                                },
+                                segState = { done = false, skipped = false, difficulty = r.diff, questLevel = r.qLvl },
+                                wp = owp,
+                                queueReason = "AFTER PICKUP",
+                                isDynamicZone = true,
+                            }
+                        end
+                    end
+                end
+            end
+
+            AddPickupList(availableNear, readyTasks, 35)
+            AddPickupList(availableFar, distantFallback, 15)
+        end
+    end
+
+    -- 2. Always include active & ready-to-turn-in quests from the player's Quest Log
+    local logList = QS:GetActiveQuestLogList() or {}
+    local logReadyCount = 0
+    for i = 1, #logList do
+        local q = logList[i]
+        if q.ready then logReadyCount = logReadyCount + 1 end
+        local qid = q.questId
+        local skipDungeon = isZoneMode and not includeDungeon and hasQDB and QDB:IsDungeonQuest(qid)
+        if qid and qid > 0 and not skipDungeon and not (Engine and Engine:IsQuestSkipped(qid)) then
+            local allowNoWP = (not isZoneMode) or (not hasQDB)
+            local qTasks = BuildStandaloneLogTasksForQuest(self, q, playerPos, allowNoWP, showPreview, queuedCandidates, pendingTurnInAnchors)
+            for ti = 1, #qTasks do
+                local t = qTasks[ti]
+                local isLocal = false
+                if not t.wp then
+                    isLocal = (not isZoneMode) or (not hasQDB)
+                elseif not playerPos then
+                    isLocal = true
+                elseif SameContinent(playerPos, t.wp) then
+                    local d = self:DistanceYards(playerPos, t.wp)
+                    if (curMap and t.wp.mapID == curMap and (not d or d <= maxBatchRadius))
+                        or (d and d <= math.min(isZoneMode and 1000 or maxBatchRadius, maxBatchRadius)) then
+                        isLocal = true
+                    end
+                end
+                if isLocal then
+                    PushTask(t, readyTasks)
+                else
+                    PushTask(t, distantFallback)
+                end
+            end
+        end
+    end
+
+    local showingDistant = false
+    if #readyTasks == 0 then
+        if #distantFallback > 0 then
+            readyTasks = distantFallback
+            showingDistant = true
+        elseif #deferredFallback > 0 then
+            readyTasks = deferredFallback
+        end
+    end
+
+    local meta = {
+        isStandalone = true,
+        standaloneMode = standaloneMode,
+        indexing = indexing,
+        indexDone = indexDone,
+        indexTotal = indexTotal,
+        noQuestDB = isZoneMode and not hasQDB,
+        zoneName = zoneName,
+        zoneMapID = curMap,
+        zoneCompleted = zoneCompleted,
+        zoneTotal = zoneTotal,
+        logTotal = #logList,
+        logReady = logReadyCount,
+        showingDistant = showingDistant,
+    }
+
+    if #readyTasks == 0 then
+        meta.stops = {}
+        meta.queued = {}
+        meta.readyTasks = {}
+        meta.totalQuests = 0
+        meta.readyAccepts = 0
+        meta.readyTurnIns = 0
+        meta.activeObjectives = 0
+        meta.extraLogCount = 0
+        meta.totalDistance = 0
+        meta.frontierIdx = 1
+        return meta
+    end
+
+    return OrderAndFinalizeStops(self, readyTasks, queuedCandidates, pendingTurnInAnchors, playerPos, nil, cfg, reason, #logList, 1, meta)
+end
+
+--------------------------------------------------------------------------------
+-- Main entry point: BuildOptimalRoute (for active RestedXP guide chapters)
 --------------------------------------------------------------------------------
 
 function RO:BuildOptimalRoute(normGuide, stepStates, frontierIdx, reason)
@@ -1016,17 +1742,14 @@ function RO:BuildOptimalRoute(normGuide, stepStates, frontierIdx, reason)
     local Engine = RA.SyncEngine
 
     local lookahead = RA:Clamp(tonumber(cfg.lookaheadSteps) or 28, 4, 80)
-    local hubSweepRadius = RA:Clamp(tonumber(cfg.hubSweepRadius) or 220, 40, 500)
     local maxBatchRadius = RA:Clamp(tonumber(cfg.maxBatchRadius) or 2200, 300, 8000)
     local includeExtraLog = cfg.includeExtraLogQuests ~= false
     local includeHubUtils = cfg.includeHubUtilities ~= false
     local showPreview = cfg.showQueuedPreview ~= false
-    local hysteresisYards = RA:Clamp(tonumber(cfg.hysteresisYards) or 65, 0, 250)
 
     local steps = normGuide.steps
     local fIdx = RA:Clamp(frontierIdx or 1, 1, #steps)
     local fStep = steps[fIdx]
-    local fState = stepStates[fIdx]
 
     local playerPos = self:GetPlayerPosition()
     lastCalcPos = playerPos
@@ -1078,7 +1801,7 @@ function RO:BuildOptimalRoute(normGuide, stepStates, frontierIdx, reason)
             local pX = anchorPos and anchorPos.x
             local pY = anchorPos and anchorPos.y
             if seg.kind == "ACCEPT" then
-                local loc = QDB:GetStarterLocation(seg.questId)
+                local loc = QDB:GetStarterLocation(seg.questId, pMap, pX, pY)
                 if loc and loc.mapID then return MakeWaypointFromLoc(loc) end
             elseif seg.kind == "TURNIN" then
                 local loc = QDB:GetFinisherLocation(seg.questId, pMap, pX, pY)
@@ -1712,260 +2435,6 @@ function RO:BuildOptimalRoute(normGuide, stepStates, frontierIdx, reason)
         end
     end
 
-    -- 5. Cluster into Stop Cards
-    local allStops = ClusterTasks(readyTasks, cfg, false, playerPos)
-    local routeStart = playerPos or frontierWP or (allStops[1] and allStops[1].primaryWaypoint)
-
-    -- 6. 3-Stage Optimal Ordering:
-    --    Stage 1: Immediate Hub Sweep (when standing in/near a town or camp)
-    --    Stage 2: Field Loop (objectives + outlying pickups, 2-opt looped toward return hub)
-    --    Stage 3: Deferred Batch Turn-Ins (with en-route micro-detour splicing!)
-    local isHubPhase = { HUB = true, ACCEPT = true, TURNIN = true, HUB_UTIL = true, TOWN = true }
-
-    local nearHubCount = 0
-    local hasFieldObj = false
-    for i = 1, #allStops do
-        local s = allStops[i]
-        if s.stopPhase == "OBJECTIVE" then hasFieldObj = true end
-        if isHubPhase[s.stopPhase] and routeStart and s.primaryWaypoint then
-            local d = self:DistanceYards(routeStart, s.primaryWaypoint)
-            if d and d <= 120 then
-                nearHubCount = nearHubCount + 1
-            end
-        end
-    end
-
-    local stage1Stops, stage1Set = {}, {}
-    local sweepLimit = (nearHubCount > 0 or not hasFieldObj) and hubSweepRadius or 100
-    local chainLimit = math.max(sweepLimit, 320)
-
-    if routeStart then
-        for i = 1, #allStops do
-            local s = allStops[i]
-            if isHubPhase[s.stopPhase] and s.primaryWaypoint then
-                local d = self:DistanceYards(routeStart, s.primaryWaypoint)
-                if d and d <= sweepLimit then
-                    stage1Stops[#stage1Stops + 1] = s
-                    stage1Set[s] = true
-                end
-            end
-        end
-        -- Transitively chain adjacent town NPCs (within 140 yd hop) when sweeping a hub
-        if nearHubCount > 0 and #stage1Stops > 0 then
-            local expanded = true
-            while expanded do
-                expanded = false
-                for i = 1, #allStops do
-                    local s = allStops[i]
-                    if not stage1Set[s] and isHubPhase[s.stopPhase] and s.primaryWaypoint then
-                        local dStart = self:DistanceYards(routeStart, s.primaryWaypoint)
-                        if dStart and dStart <= chainLimit then
-                            for j = 1, #stage1Stops do
-                                local hop = self:DistanceYards(stage1Stops[j].primaryWaypoint, s.primaryWaypoint)
-                                if hop and hop <= 140 then
-                                    stage1Stops[#stage1Stops + 1] = s
-                                    stage1Set[s] = true
-                                    expanded = true
-                                    break
-                                end
-                            end
-                        end
-                    end
-                end
-            end
-        end
-    end
-
-    local fieldStops, returnTurnIns = {}, {}
-    for i = 1, #allStops do
-        local s = allStops[i]
-        if not stage1Set[s] then
-            if s.stopPhase == "TURNIN" then
-                returnTurnIns[#returnTurnIns + 1] = s
-            else
-                fieldStops[#fieldStops + 1] = s
-            end
-        end
-    end
-
-    -- If there are no field stops left, turn-ins ARE the active route
-    if #fieldStops == 0 and #returnTurnIns > 0 then
-        fieldStops = returnTurnIns
-        returnTurnIns = {}
-    end
-
-    -- Order Stage 1 (bias exit side toward field objectives centroid)
-    local fieldPts = {}
-    for i = 1, #fieldStops do
-        if fieldStops[i].primaryWaypoint then fieldPts[#fieldPts + 1] = fieldStops[i].primaryWaypoint end
-    end
-    local fieldCentroid = #fieldPts > 0 and ComputeCentroid(fieldPts) or nil
-    stage1Stops = self:SolveOpenTSP(stage1Stops, routeStart, fieldCentroid, fieldCentroid and 0.25 or 0, true)
-
-    local stage1End = (#stage1Stops > 0 and stage1Stops[#stage1Stops].primaryWaypoint) or routeStart
-
-    -- Compute return hub anchor for Stage 2 so the field path forms a natural no-backtrack loop!
-    local returnPts = {}
-    for i = 1, #returnTurnIns do
-        if returnTurnIns[i].primaryWaypoint then returnPts[#returnPts + 1] = returnTurnIns[i].primaryWaypoint end
-    end
-    for i = 1, #pendingTurnInAnchors do
-        returnPts[#returnPts + 1] = pendingTurnInAnchors[i]
-    end
-    local returnAnchor = #returnPts > 0 and ComputeCentroid(returnPts) or nil
-
-    fieldStops = self:SolveOpenTSP(fieldStops, stage1End, returnAnchor, returnAnchor and 0.70 or 0, false)
-
-    -- Splice any pure TURNIN stop that lies right along a field leg (detour <= 90 yd)
-    local remainingTurnIns = {}
-    for i = 1, #returnTurnIns do
-        local tStop = returnTurnIns[i]
-        local tWP = tStop.primaryWaypoint
-        local bestIdx, bestDetour = nil, nil
-        if tWP and #fieldStops >= 1 then
-            for pos = 1, #fieldStops do
-                local prevWP = (pos == 1) and stage1End or fieldStops[pos - 1].primaryWaypoint
-                local nextWP = fieldStops[pos].primaryWaypoint
-                if prevWP and nextWP then
-                    local direct = self:DistanceYards(prevWP, nextWP)
-                    local viaA = self:DistanceYards(prevWP, tWP)
-                    local viaB = self:DistanceYards(tWP, nextWP)
-                    if direct and viaA and viaB then
-                        local detour = (viaA + viaB) - direct
-                        if detour <= 90 and (not bestDetour or detour < bestDetour) then
-                            bestDetour = detour
-                            bestIdx = pos
-                        end
-                    end
-                end
-            end
-        end
-        if bestIdx then
-            table.insert(fieldStops, bestIdx, tStop)
-        else
-            remainingTurnIns[#remainingTurnIns + 1] = tStop
-        end
-    end
-
-    local stage2End = (#fieldStops > 0 and fieldStops[#fieldStops].primaryWaypoint) or stage1End
-    remainingTurnIns = self:SolveOpenTSP(remainingTurnIns, stage2End, nil, 0, true)
-
-    -- Combine stages into final ordered list
-    local ordered = {}
-    for i = 1, #stage1Stops do ordered[#ordered + 1] = stage1Stops[i] end
-    for i = 1, #fieldStops do ordered[#ordered + 1] = fieldStops[i] end
-    for i = 1, #remainingTurnIns do ordered[#ordered + 1] = remainingTurnIns[i] end
-
-    -- 7. Anti-jitter hysteresis when re-routing purely due to player movement
-    if reason == "MOVED" and lastPrimaryStopKey and #ordered >= 2 and ordered[1].stopKey ~= lastPrimaryStopKey and playerPos then
-        local newFirst = ordered[1]
-        local newFirstDist = newFirst.primaryWaypoint and self:DistanceYards(playerPos, newFirst.primaryWaypoint) or 99999
-        local enteredNewHub = isHubPhase[newFirst.stopPhase] and newFirstDist <= 110
-        if not enteredNewHub then
-            local prevIdx = nil
-            for i = 2, #ordered do
-                if ordered[i].stopKey == lastPrimaryStopKey then
-                    prevIdx = i
-                    break
-                end
-            end
-            if prevIdx then
-                local prevStop = ordered[prevIdx]
-                local prevDist = prevStop.primaryWaypoint and self:DistanceYards(playerPos, prevStop.primaryWaypoint) or 99999
-                -- Keep previous stop unless newFirst is meaningfully closer
-                local directGain = prevDist - newFirstDist
-                if hysteresisYards > 0 and directGain < hysteresisYards then
-                    table.remove(ordered, prevIdx)
-                    table.insert(ordered, 1, prevStop)
-                end
-            end
-        end
-    end
-
-    -- Stamp stopOrder, legYards, distYards, and totals
-    local totalDist = 0
-    local prevWP = playerPos
-    for i = 1, #ordered do
-        local s = ordered[i]
-        s.stopOrder = i
-        if playerPos and s.primaryWaypoint then
-            s.distYards = self:DistanceYards(playerPos, s.primaryWaypoint)
-        end
-        if prevWP and s.primaryWaypoint then
-            local leg = self:DistanceYards(prevWP, s.primaryWaypoint)
-            s.legYards = leg
-            if leg then totalDist = totalDist + leg end
-            prevWP = s.primaryWaypoint
-        elseif s.primaryWaypoint then
-            prevWP = s.primaryWaypoint
-        end
-    end
-
-    lastPrimaryStopKey = ordered[1] and ordered[1].stopKey or nil
-
-    -- 8. Build queued preview stops (objectives of current pickups, turn-ins of current objectives, follow-ups)
-    local queuedStops = {}
-    if showPreview and #queuedCandidates > 0 then
-        local rawQueued = ClusterTasks(queuedCandidates, cfg, true, playerPos)
-        local qStart = prevWP or routeStart
-        -- Split queued into objectives/follow-ups first, then queued turn-ins last
-        local qField, qTurn = {}, {}
-        for i = 1, #rawQueued do
-            local s = rawQueued[i]
-            local isTurnOnly = true
-            for j = 1, #s.segments do
-                if s.segments[j].kind ~= "TURNIN" then isTurnOnly = false break end
-            end
-            if isTurnOnly then qTurn[#qTurn + 1] = s else qField[#qField + 1] = s end
-        end
-        local qTurnCentroidPts = {}
-        for i = 1, #qTurn do
-            if qTurn[i].primaryWaypoint then qTurnCentroidPts[#qTurnCentroidPts + 1] = qTurn[i].primaryWaypoint end
-        end
-        local qAnchor = #qTurnCentroidPts > 0 and ComputeCentroid(qTurnCentroidPts) or nil
-        qField = self:SolveOpenTSP(qField, qStart, qAnchor, qAnchor and 0.65 or 0, false)
-        local qMid = (#qField > 0 and qField[#qField].primaryWaypoint) or qStart
-        qTurn = self:SolveOpenTSP(qTurn, qMid, nil, 0, true)
-
-        local MAX_PREVIEW = 6
-        for i = 1, #qField do
-            if #queuedStops >= MAX_PREVIEW then break end
-            queuedStops[#queuedStops + 1] = qField[i]
-        end
-        for i = 1, #qTurn do
-            if #queuedStops >= MAX_PREVIEW then break end
-            queuedStops[#queuedStops + 1] = qTurn[i]
-        end
-        for i = 1, #queuedStops do
-            queuedStops[i].stopOrder = #ordered + i
-        end
-    end
-
-    -- 9. Count summary stats
-    local qSet = {}
-    local totalQ, nAcc, nTurn, nObj = 0, 0, 0, 0
-    for i = 1, #readyTasks do
-        local t = readyTasks[i]
-        if t.questId and not qSet[t.questId] then
-            qSet[t.questId] = true
-            totalQ = totalQ + 1
-        end
-        if t.phase == "ACCEPT" then nAcc = nAcc + 1
-        elseif t.phase == "TURNIN" then nTurn = nTurn + 1
-        elseif t.phase == "OBJECTIVE" then nObj = nObj + 1
-        end
-    end
-
-    return {
-        stops = ordered,
-        queued = queuedStops,
-        readyTasks = readyTasks,
-        totalQuests = totalQ,
-        readyAccepts = nAcc,
-        readyTurnIns = nTurn,
-        activeObjectives = nObj,
-        extraLogCount = extraLogCount,
-        totalDistance = totalDist,
-        frontierIdx = fIdx,
-    }
+    -- 5-9. Cluster into stops, run 3-stage TSP ordering, apply hysteresis & build previews
+    return OrderAndFinalizeStops(self, readyTasks, queuedCandidates, pendingTurnInAnchors, playerPos, frontierWP, cfg, reason, extraLogCount, fIdx, nil)
 end

@@ -159,12 +159,14 @@ local function OpenSegmentMenu(stepObj, seg, segState, taskMeta)
     local isRouteStop = stepObj.isRouteStop == true
     local isPreview = stepObj.isPreview == true
     local isExtraLog = taskMeta and taskMeta.isExtraLog == true
-    local srcStepIdx = (taskMeta and taskMeta.stepIndex) or (not isExtraLog and stepObj.index > 0 and stepObj.index) or nil
+    local isDynamicZone = taskMeta and taskMeta.isDynamicZone == true
+    local isSynthetic = isExtraLog or isDynamicZone
+    local srcStepIdx = (taskMeta and taskMeta.stepIndex) or (not isSynthetic and stepObj.index > 0 and stepObj.index) or nil
 
     local items = {
         { text = stepObj.title or ("Step " .. tostring(stepObj.index)), isHeader = true },
     }
-    if seg.actionable and not stepObj.isCatchUp and not isPreview and not isExtraLog then
+    if seg.actionable and not stepObj.isCatchUp and not isPreview and not isSynthetic then
         items[#items + 1] = {
             text = (segState and segState.manual) and "Unmark Manual Complete" or "Mark Line Complete",
             onClick = function()
@@ -284,6 +286,10 @@ local function RenderSegment(parent, width, yOffset, stepObj, seg, segState, isA
     local isNote = (seg.kind == "NOTE")
     local isPreview = stepObj.isPreview == true
     local isExtraLog = taskMeta and taskMeta.isExtraLog == true
+    local isDynamicZone = taskMeta and taskMeta.isDynamicZone == true
+    local isSynthetic = isExtraLog or isDynamicZone
+    local isStandalone = RA.SyncEngine and RA.SyncEngine:IsStandaloneMode()
+    local showLogChip = isExtraLog and not isStandalone
     local isDone = segState and segState.done
     local isSkipped = segState and segState.skipped
 
@@ -342,10 +348,10 @@ local function RenderSegment(parent, width, yOffset, stepObj, seg, segState, isA
     elseif segState and segState.missingFromLog then
         metaStr = "|cff94a3b8NO QUEST|r"
     elseif segState and segState.badge == "READY" then
-        metaStr = isExtraLog and "|cff38bdf8LOG|r |cff4ade80READY|r" or "|cff4ade80READY|r"
+        metaStr = showLogChip and "|cff38bdf8LOG|r |cff4ade80READY|r" or "|cff4ade80READY|r"
     elseif segState and segState.progressText then
-        metaStr = (isExtraLog and "|cff64748bLOG|r " or "") .. "|cff38bdf8" .. segState.progressText .. "|r"
-    elseif isExtraLog then
+        metaStr = (showLogChip and "|cff64748bLOG|r " or "") .. "|cff38bdf8" .. segState.progressText .. "|r"
+    elseif showLogChip then
         metaStr = "|cff38bdf8LOG|r"
     elseif segState and segState.questLevel and (seg.kind == "ACCEPT" or seg.kind == "TURNIN") then
         local hex = TF:FormatDifficultyHex(segState.difficulty)
@@ -410,8 +416,10 @@ local function RenderSegment(parent, width, yOffset, stepObj, seg, segState, isA
                 0.7, 0.85, 0.95, 0.65, 0.72, 0.80
             )
         end
-        if isExtraLog then
-            tip:AddLine("Source: Active Quest Log (outside current guide window)", 0.22, 0.74, 0.97)
+        if isDynamicZone then
+            tip:AddLine("Source: Dynamic Zone Auto-Router (QuestieDB)", 0.29, 0.87, 0.50)
+        elseif isExtraLog then
+            tip:AddLine(isStandalone and "Source: Active Quest Log" or "Source: Active Quest Log (outside current guide window)", 0.22, 0.74, 0.97)
         elseif stepObj.isRouteStop and taskMeta and taskMeta.stepIndex then
             tip:AddLine("Source: RestedXP Step #" .. tostring(taskMeta.stepIndex), 0.58, 0.65, 0.75)
         end
@@ -434,7 +442,7 @@ local function RenderSegment(parent, width, yOffset, stepObj, seg, segState, isA
             tip:AddLine(string.format("%s(%.1f, %.1f)", zoneName, wp.x, wp.y), 0.31, 0.82, 0.77)
         end
         if seg.actionable then
-            if isPreview or isExtraLog then
+            if isPreview or isSynthetic then
                 tip:AddLine("Left-click: focus 3D arrow  •  Right-click: options", 0.48, 0.55, 0.64)
             else
                 tip:AddLine("Left-click: toggle check  •  Right-click: options", 0.48, 0.55, 0.64)
@@ -446,7 +454,7 @@ local function RenderSegment(parent, width, yOffset, stepObj, seg, segState, isA
         if button == "RightButton" then
             OpenSegmentMenu(stepObj, seg, segState, taskMeta)
         elseif button == "LeftButton" and seg.actionable then
-            if isPreview or isExtraLog then
+            if isPreview or isSynthetic then
                 local wp = (taskMeta and taskMeta.waypoint) or seg.waypoint or stepObj.primaryWaypoint
                 if wp then RA.SyncEngine:SetFocusWaypoint(wp) end
             elseif not stepObj.isCatchUp then
@@ -632,11 +640,20 @@ local function RenderStepCard(parent, width, yOffset, stepObj, stepState, opts)
                         end,
                     }
                 end
-                items[#items + 1] = {
-                    text = "Switch to Sequential Order",
-                    color = T.Colors.textMuted,
-                    onClick = function() RA.SyncEngine:SetRouteMode("sequential") end,
-                }
+                if RA.SyncEngine:IsStandaloneMode() then
+                    local alt = RA.SyncEngine:GetStandaloneMode() == "zone" and "questlog" or "zone"
+                    items[#items + 1] = {
+                        text = alt == "questlog" and "Switch to Quest Log Only" or "Switch to Zone Auto-Router",
+                        color = T.Colors.textMuted,
+                        onClick = function() RA.SyncEngine:SetGuideSource(alt, true) end,
+                    }
+                else
+                    items[#items + 1] = {
+                        text = "Switch to Sequential Order",
+                        color = T.Colors.textMuted,
+                        onClick = function() RA.SyncEngine:SetRouteMode("sequential") end,
+                    }
+                end
                 T:ShowContextMenu(items)
             end
             return
@@ -741,7 +758,66 @@ function SL:Render(scrollChild, width, minimized)
     local y = -2
     local gap = 6
 
-    if not guide or not curStep then
+    if not guide then
+        for i = 1, #cardPool do cardPool[i]:Hide() end
+        for i = 1, #segRowPool do segRowPool[i]:Hide() end
+        return 40
+    end
+
+    if not curStep then
+        if guide.isStandalone then
+            local sum = RA.SyncEngine:GetRouteSummary()
+            local title, body, tagTxt
+            if sum and sum.indexing then
+                title = "Indexing QuestieDB..."
+                body = "Building fast per-zone quest index across frames. Your Quest Log & nearby pickups will appear automatically in a moment."
+                tagTxt = "WAIT"
+            elseif guide.standaloneMode == "zone" and sum and sum.noQuestDB then
+                title = "Quest Log Empty"
+                body = "Pick up quests to auto-route them here — or install & enable |cff4ade80QuestieDB|r / |cff4ade80Questie|r to automatically discover and batch all available pickups in every zone."
+                tagTxt = "TIP"
+            elseif guide.standaloneMode == "zone" then
+                title = (sum and sum.zoneName or "Zone") .. " Clear!"
+                body = "No remaining eligible quests in this zone. Travel to another zone, adjust level/gray filters in |cff4fd1c5/ra settings → Smart Route|r, or pick a guide via |cff4fd1c5/ra pick|r."
+                tagTxt = "CLEAR"
+            else
+                title = "Quest Log Empty"
+                body = "Accept quests in the world and RestedArrow will automatically optimize your arrow & map route across them. Or switch to |cff4ade80Dynamic Zone Auto-Router|r via |cff4fd1c5/ra zone|r."
+                tagTxt = "IDLE"
+            end
+            local infoStep = {
+                index = 0,
+                stepId = "standalone:status",
+                title = title,
+                segments = {
+                    { key = "sa:info", kind = "NOTE", text = body, actionable = false },
+                },
+            }
+            local card = AcquireCard(scrollChild)
+            local T = RA.Theme
+            card:ClearAllPoints()
+            card:SetPoint("TOPLEFT", scrollChild, "TOPLEFT", 0, y)
+            card:SetWidth(width)
+            T:ApplyBackdrop(card, T.Colors.bgCard, T.Colors.borderAccent)
+            card.stripe:SetColorTexture(T.Colors.accent[1], T.Colors.accent[2], T.Colors.accent[3], 1)
+            T:SetFont(card.stepNum, 9)
+            card.stepNum:SetText(guide.standaloneMode == "zone" and "ZONE" or "LOG")
+            card.stepNum:SetTextColor(T.Colors.accent[1], T.Colors.accent[2], T.Colors.accent[3], 1)
+            T:SetFont(card.title, 11)
+            card.title:SetText(title)
+            card.title:SetTextColor(T.Colors.text[1], T.Colors.text[2], T.Colors.text[3], 1)
+            T:SetFont(card.tag, 9)
+            card.tag:SetText(tagTxt)
+            card.tag:SetTextColor(T.Colors.green[1], T.Colors.green[2], T.Colors.green[3], 1)
+            card.divider:Show()
+            card:SetScript("OnClick", nil)
+            local h = RenderSegment(card, width, -27, infoStep, infoStep.segments[1], nil, true, nil)
+            local totalH = 27 + h + 8
+            card:SetHeight(totalH)
+            for i = usedCards + 1, #cardPool do cardPool[i]:Hide() end
+            for i = usedSegRows + 1, #segRowPool do segRowPool[i]:Hide() end
+            return totalH + 6
+        end
         for i = 1, #cardPool do cardPool[i]:Hide() end
         for i = 1, #segRowPool do segRowPool[i]:Hide() end
         return 40
