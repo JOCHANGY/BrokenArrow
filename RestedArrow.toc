@@ -1,0 +1,33 @@
+## Interface: 16001, 11509
+## Title: |cff4fd1c5Rested|r|cfff6e05eArrow|r
+## Notes: Smart-syncing, FollowTheArrow-style modern UI, 3D arrow, and dashed map overlay powered by your installed RestedXP guides and QuestieDB.
+## Author: RestedArrow
+## Version: 1.0.0
+## IconTexture: Interface\AddOns\RestedArrow\Media\Arrow3D
+## Category: Quests
+## Dependencies: RXPGuides
+## OptionalDeps: QuestieDB, Questie, InFlight, FollowTheArrow
+## SavedVariables: RestedArrowDB
+## SavedVariablesPerCharacter: RestedArrowCharDB
+
+Core\Init.lua
+Core\SavedVariables.lua
+Core\QuestState.lua
+Core\QuestDBBridge.lua
+Core\TextFormatter.lua
+Core\RXPAdapter.lua
+Core\PrereqAuditor.lua
+Core\SyncEngine.lua
+Core\Automation.lua
+Core\SlashCommands.lua
+
+UI\Theme.lua
+UI\StepList.lua
+UI\ActionBar.lua
+UI\MainWindow.lua
+UI\GuideArrow.lua
+UI\MapOverlay.lua
+UI\Prompts.lua
+UI\GuidePicker.lua
+UI\MinimapButton.lua
+UI\Settings.lua

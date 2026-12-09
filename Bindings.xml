@@ -1,0 +1,19 @@
+<Bindings>
+    <Binding name="RESTEDARROW_TOGGLE" header="RESTEDARROW" category="ADDONS">
+        if RestedArrow_ToggleWindow then RestedArrow_ToggleWindow() end
+    </Binding>
+    <Binding name="RESTEDARROW_SMART_SYNC" category="ADDONS">
+        if RestedArrow_SmartSync then RestedArrow_SmartSync() end
+    </Binding>
+    <Binding name="RESTEDARROW_NEXT_STEP" category="ADDONS">
+        if RestedArrow_NextStep then RestedArrow_NextStep() end
+    </Binding>
+    <Binding name="RESTEDARROW_PREV_STEP" category="ADDONS">
+        if RestedArrow_PrevStep then RestedArrow_PrevStep() end
+    </Binding>
+    <Binding name="RESTEDARROW_COMPLETE_STEP" category="ADDONS">
+        if RestedArrow_CompleteCurrentStep then RestedArrow_CompleteCurrentStep() end
+    </Binding>
+    <Binding name="CLICK RestedArrowItemButton:LeftButton" category="ADDONS" />
+    <Binding name="CLICK RestedArrowTargetButton:LeftButton" category="ADDONS" />
+</Bindings>

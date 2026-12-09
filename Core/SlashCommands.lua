@@ -1,0 +1,109 @@
+local _, RA = ...
+
+RA.SlashCommands = {}
+local SC = RA.SlashCommands
+
+local function PrintHelp()
+    RA:Print("Commands (|cff4fd1c5/ra|r or |cff4fd1c5/restedarrow|r):")
+    DEFAULT_CHAT_FRAME:AddMessage("  |cfff6e05e/ra|r — Toggle main guide window")
+    DEFAULT_CHAT_FRAME:AddMessage("  |cfff6e05e/ra sync|r — Run Smart Sync on active guide")
+    DEFAULT_CHAT_FRAME:AddMessage("  |cfff6e05e/ra pick|r — Open Smart Guide Picker")
+    DEFAULT_CHAT_FRAME:AddMessage("  |cfff6e05e/ra next|r / |cfff6e05e/ra prev|r — Step forward / backward")
+    DEFAULT_CHAT_FRAME:AddMessage("  |cfff6e05e/ra low|r — Open Low-Level (gray/green) Quest Skipper")
+    DEFAULT_CHAT_FRAME:AddMessage("  |cfff6e05e/ra prereqs|r — Open Missing Prerequisite Auditor")
+    DEFAULT_CHAT_FRAME:AddMessage("  |cfff6e05e/ra clearcatchup|r — Clear temporary Catch-Up route")
+    DEFAULT_CHAT_FRAME:AddMessage("  |cfff6e05e/ra arrow|r — Toggle directional 3D arrow")
+    DEFAULT_CHAT_FRAME:AddMessage("  |cfff6e05e/ra rxp|r — Toggle native RestedXP UI visibility")
+    DEFAULT_CHAT_FRAME:AddMessage("  |cfff6e05e/ra settings|r — Open Settings window")
+    DEFAULT_CHAT_FRAME:AddMessage("  |cfff6e05e/ra reset|r — Reset progress & skipped quests for current guide")
+    DEFAULT_CHAT_FRAME:AddMessage("  |cfff6e05e/ra status|r — Print loaded guide & DB diagnostics")
+end
+
+local function HandleCommand(msg)
+    local cmd, arg = tostring(msg or ""):match("^%s*(%S*)%s*(.-)%s*$")
+    cmd = cmd:lower()
+
+    if cmd == "" or cmd == "toggle" then
+        if RA.MainWindow then RA.MainWindow:Toggle() end
+    elseif cmd == "show" then
+        if RA.MainWindow then RA.MainWindow:SetVisible(true) end
+    elseif cmd == "hide" then
+        if RA.MainWindow then RA.MainWindow:SetVisible(false) end
+    elseif cmd == "sync" then
+        RA.SyncEngine:SmartSyncCurrentGuide(true)
+        RA:RequestRefresh("SLASH_SYNC", true)
+    elseif cmd == "pick" or cmd == "picker" or cmd == "guides" then
+        if RA.GuidePicker then RA.GuidePicker:Toggle() end
+    elseif cmd == "next" then
+        RA.SyncEngine:StepNext()
+        RA:RequestRefresh("SLASH_NEXT", true)
+    elseif cmd == "prev" or cmd == "back" then
+        RA.SyncEngine:StepPrev()
+        RA:RequestRefresh("SLASH_PREV", true)
+    elseif cmd == "step" and tonumber(arg) then
+        RA.SyncEngine:GoToStep(tonumber(arg), true)
+        RA:RequestRefresh("SLASH_STEP", true)
+    elseif cmd == "low" or cmd == "gray" then
+        if RA.Prompts then RA.Prompts:CheckLowQuests(true, true) end
+    elseif cmd == "prereq" or cmd == "prereqs" or cmd == "audit" then
+        if RA.Prompts then RA.Prompts:ShowPrereqAuditor(true) end
+    elseif cmd == "clearcatchup" then
+        RA.SyncEngine:ClearCatchUpSteps()
+        RA:Print("Cleared temporary Catch-Up route.")
+    elseif cmd == "arrow" then
+        RA.db.profile.arrow.enabled = not RA.db.profile.arrow.enabled
+        if RA.GuideArrow then RA.GuideArrow:Refresh() end
+        RA:Print("3D Arrow " .. (RA.db.profile.arrow.enabled and "enabled." or "disabled."))
+    elseif cmd == "lock" then
+        local locked = not RA.db.profile.general.locked
+        RA.db.profile.general.locked = locked
+        RA.db.profile.arrow.locked = locked
+        RA:Print(locked and "Window and arrow locked." or "Window and arrow unlocked.")
+    elseif cmd == "rxp" then
+        RA.RXPAdapter:ToggleNativeRXP()
+    elseif cmd == "settings" or cmd == "config" or cmd == "options" then
+        if RA.Settings then RA.Settings:Toggle() end
+    elseif cmd == "reset" then
+        local gk = RA.SyncEngine:GetActiveGuideKey()
+        if arg == "all" then
+            RA.SavedVars:ResetCharacterProgress(nil)
+            RA:Print("Reset all character progress and skipped quests.")
+        elseif gk then
+            RA.SavedVars:ResetCharacterProgress(gk)
+            RA:Print("Reset progress for current guide.")
+        end
+        RA.SyncEngine:SmartSyncCurrentGuide(true)
+        RA:RequestRefresh("SLASH_RESET", true)
+    elseif cmd == "debug" then
+        RA.db.profile.general.debug = not RA.db.profile.general.debug
+        RA:Print("Debug logging " .. (RA.db.profile.general.debug and "ON" or "OFF"))
+    elseif cmd == "status" then
+        local g = RA.SyncEngine:GetActiveGuide()
+        local done, total, pct = RA.SyncEngine:GetGuideProgressStats()
+        RA:Print(("v%s | RXPGuides: %s (%d guides indexed) | QuestieDB: %s | Sync Mode: %s"):format(
+            RA.VERSION,
+            RA.RXPAdapter:IsRXPLoaded() and "OK" or "MISSING",
+            RA.RXPAdapter:GetGuideCount(),
+            RA.QuestDBBridge:IsAvailable() and "OK" or "Not loaded",
+            RA.db.profile.sync.mode
+        ))
+        if g then
+            local audit = RA.SyncEngine:GetActiveAudit()
+            local low = RA.SyncEngine:GetLowQuestSummary()
+            RA:Print(("Active: %s (Step %d/%d, %d%% done) | Gray: %d | Green: %d | Missing prereqs: %d"):format(
+                g.name, RA.SyncEngine:GetCurrentStepIndex(), total, pct,
+                #(low.gray or {}), #(low.green or {}), audit and #audit.missing or 0
+            ))
+        else
+            RA:Print("No active guide loaded. Type /ra pick to choose one.")
+        end
+    else
+        PrintHelp()
+    end
+end
+
+function SC:Initialize()
+    _G.SLASH_RESTEDARROW1 = "/ra"
+    _G.SLASH_RESTEDARROW2 = "/restedarrow"
+    _G.SlashCmdList["RESTEDARROW"] = HandleCommand
+end

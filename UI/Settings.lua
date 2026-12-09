@@ -1,0 +1,488 @@
+local _, RA = ...
+
+RA.Settings = {}
+local S = RA.Settings
+
+local frame
+local frameSeq = 0
+local activeTab = "general"
+local tabBtns = {}
+local tabPanes = {}
+
+local TABS = {
+    { id = "general",    label = "General" },
+    { id = "sync",       label = "Smart Sync" },
+    { id = "arrow",      label = "3D Arrow" },
+    { id = "map",        label = "Map Overlay" },
+    { id = "automation", label = "Automation" },
+    { id = "rxp",        label = "RestedXP" },
+}
+
+local function RegisterEscape(name)
+    if type(_G.UISpecialFrames) == "table" then
+        for i = 1, #_G.UISpecialFrames do
+            if _G.UISpecialFrames[i] == name then return end
+        end
+        _G.UISpecialFrames[#_G.UISpecialFrames + 1] = name
+    end
+end
+
+local function SectionHeader(parent, text, y)
+    local T = RA.Theme
+    local fs = parent:CreateFontString(nil, "OVERLAY")
+    T:SetFont(fs, 10)
+    fs:SetPoint("TOPLEFT", 4, y)
+    fs:SetTextColor(T.Colors.accent[1], T.Colors.accent[2], T.Colors.accent[3], 1)
+    fs:SetText(text:upper())
+    local line = parent:CreateTexture(nil, "ARTWORK")
+    line:SetHeight(1)
+    line:SetPoint("TOPLEFT", 4, y - 14)
+    line:SetPoint("TOPRIGHT", -4, y - 14)
+    line:SetColorTexture(T.Colors.border[1], T.Colors.border[2], T.Colors.border[3], 0.55)
+    return y - 22
+end
+
+local function BuildGeneralPane(pane)
+    local T = RA.Theme
+    local g = RA.db.profile.general
+    local y = SectionHeader(pane, "Window & Display", -4)
+
+    local function AddCB(text, key, cb)
+        local c = T:CreateCheckbox(pane, text, g[key], function(v)
+            g[key] = v
+            if cb then cb(v) end
+            RA:RequestRefresh("SETTINGS", true)
+        end)
+        c:SetPoint("TOPLEFT", 4, y)
+        y = y - 24
+        return c
+    end
+
+    AddCB("Lock main window position & size", "locked")
+    AddCB("Show descriptive step notes", "showNotes")
+    AddCB("Show completed lines inside active step", "showCompletedSegments")
+    AddCB("Show skipped/synced steps in upcoming list", "showSkippedSteps")
+    AddCB("Pin ongoing (#sticky) quests above active step", "showStickySteps")
+    AddCB("Show docked quest-item & target action bar", "showActionBar")
+    AddCB("Show 'Held Turn-Ins' explanation badge", "showHeldTurnInBadge")
+
+    local mmCB = T:CreateCheckbox(pane, "Show minimap button", RA.db.profile.minimapButton.shown, function(v)
+        RA.db.profile.minimapButton.shown = v
+        if RA.MinimapButton then RA.MinimapButton:Refresh() end
+    end)
+    mmCB:SetPoint("TOPLEFT", 4, y)
+    y = y - 32
+
+    local slOpacity = T:CreateSlider(pane, "Window Opacity", 0.40, 1.00, 0.02, g.opacity,
+        function(v) return string.format("%d%%", math.floor(v * 100 + 0.5)) end,
+        function(v) g.opacity = v; RA:RequestRefresh("SETTINGS", true) end)
+    slOpacity:SetPoint("TOPLEFT", 4, y)
+    slOpacity:SetWidth(195)
+
+    local slFont = T:CreateSlider(pane, "Font Scale", 0.80, 1.40, 0.05, g.fontScale,
+        function(v) return string.format("%d%%", math.floor(v * 100 + 0.5)) end,
+        function(v) g.fontScale = v; RA:RequestRefresh("SETTINGS", true) end)
+    slFont:SetPoint("LEFT", slOpacity, "RIGHT", 20, 0)
+    slFont:SetWidth(195)
+    y = y - 48
+
+    local slUp = T:CreateSlider(pane, "Upcoming Steps Preview", 0, 10, 1, g.showUpcomingCount,
+        function(v) return tostring(math.floor(v + 0.5)) end,
+        function(v) g.showUpcomingCount = math.floor(v + 0.5); RA:RequestRefresh("SETTINGS", true) end)
+    slUp:SetPoint("TOPLEFT", 4, y)
+    slUp:SetWidth(195)
+end
+
+local function BuildSyncPane(pane)
+    local T = RA.Theme
+    local s = RA.db.profile.sync
+    local y = SectionHeader(pane, "Sync Aggressiveness Mode", -4)
+
+    local modes = {
+        { id = "prompt",     label = "Prompted (Rec.)", desc = "Auto-skip completed, satisfied grinds & orphan travel; prompt for gray/green quests and missing prereqs." },
+        { id = "aggressive", label = "Aggressive",      desc = "Silently auto-skip completed, gray, satisfied grinds, orphan travel & unreachable missing-prereq steps." },
+        { id = "advisory",   label = "Advisory",        desc = "Auto-skip completed/obsolete quests only; highlight gray & missing-prereq steps with badges." },
+    }
+    local modeDesc = pane:CreateFontString(nil, "OVERLAY")
+    T:SetFont(modeDesc, 9)
+    modeDesc:SetPoint("TOPLEFT", 4, y - 28)
+    modeDesc:SetPoint("TOPRIGHT", -4, y - 28)
+    modeDesc:SetJustifyH("LEFT")
+    modeDesc:SetWordWrap(true)
+    modeDesc:SetTextColor(T.Colors.textMuted[1], T.Colors.textMuted[2], T.Colors.textMuted[3], 1)
+
+    local mBtns = {}
+    local function UpdateModes()
+        for _, m in ipairs(modes) do
+            local b = mBtns[m.id]
+            if s.mode == m.id then
+                b:SetColors({ 0.14, 0.44, 0.42, 1 }, T.Colors.accent, { 0.18, 0.54, 0.51, 1 })
+                modeDesc:SetText(m.desc)
+            else
+                b:SetColors(T.Colors.bgButton, T.Colors.borderSoft, T.Colors.bgHover)
+            end
+        end
+    end
+
+    local bx = 4
+    for _, m in ipairs(modes) do
+        local b = T:CreateButton(pane, m.label, 130, 23, {
+            fontSize = 10,
+            onClick = function()
+                s.mode = m.id
+                UpdateModes()
+                RA:RequestRefresh("SYNC_MODE", true)
+            end,
+        })
+        b:SetPoint("TOPLEFT", bx, y)
+        mBtns[m.id] = b
+        bx = bx + 136
+    end
+    UpdateModes()
+
+    y = SectionHeader(pane, "Automatic Rules", y - 58)
+    local function AddCB(text, key)
+        local c = T:CreateCheckbox(pane, text, s[key], function(v)
+            s[key] = v
+            RA:RequestRefresh("SETTINGS", true)
+        end)
+        c:SetPoint("TOPLEFT", 4, y)
+        y = y - 23
+    end
+
+    AddCB("Auto-skip orphan travel/vendor/hearth steps behind done quests", "autoSkipOrphanTravel")
+    AddCB("Auto-skip satisfied .xp grind steps when ahead on level", "autoSkipSatisfiedGrind")
+    AddCB("Auto-skip steps past #maxlevel", "autoSkipOverMaxLevel")
+    local fpHomeCB = T:CreateCheckbox(pane, "Auto-skip already known flight paths & bound hearthstones", s.autoSkipKnownFP, function(v)
+        s.autoSkipKnownFP = v
+        s.autoSkipBoundHome = v
+        RA:RequestRefresh("SETTINGS", true)
+    end)
+    fpHomeCB:SetPoint("TOPLEFT", 4, y)
+    y = y - 23
+    AddCB("Auto-skip obsolete breadcrumbs & mutually exclusive quests", "autoSkipExclusiveDone")
+    AddCB("Auto-load #next RestedXP chapter when guide finishes", "autoAdvanceNextGuide")
+    AddCB("Prompt to skip gray/green quests on guide load & level-up", "promptLowQuests")
+    AddCB("Always protect chain prerequisites when skipping low quests", "lowQuestKeepChains")
+    AddCB("Prompt to skip or Catch-Up missing prerequisite quests", "promptMissingPrereqs")
+
+    y = y - 6
+    local slArr = T:CreateSlider(pane, "Default Waypoint Arrival Radius", 6, 35, 1, s.arrivalRadiusDefault,
+        function(v) return string.format("%d yd", math.floor(v + 0.5)) end,
+        function(v) s.arrivalRadiusDefault = math.floor(v + 0.5) end)
+    slArr:SetPoint("TOPLEFT", 4, y)
+    slArr:SetWidth(220)
+end
+
+local function BuildArrowPane(pane)
+    local T = RA.Theme
+    local a = RA.db.profile.arrow
+    local y = SectionHeader(pane, "3D Directional Arrow", -4)
+
+    local function AddCB(text, key)
+        local c = T:CreateCheckbox(pane, text, a[key], function(v)
+            a[key] = v
+            if RA.GuideArrow then RA.GuideArrow:Refresh() end
+        end)
+        c:SetPoint("TOPLEFT", 4, y)
+        y = y - 24
+    end
+
+    AddCB("Enable 3D navigation arrow", "enabled")
+    AddCB("Lock arrow position", "locked")
+    AddCB("Show yardage distance", "showDistance")
+    AddCB("Show speed-based ETA", "showETA")
+    AddCB("Show short objective title under arrow", "showTitle")
+    AddCB("Auto-hide arrow inside dungeons / raids", "hideInInstance")
+
+    y = y - 10
+    local slScale = T:CreateSlider(pane, "Arrow Scale", 0.55, 1.80, 0.05, a.scale,
+        function(v) return string.format("%d%%", math.floor(v * 100 + 0.5)) end,
+        function(v)
+            a.scale = v
+            if RA.GuideArrow then RA.GuideArrow:ApplyScale() end
+        end)
+    slScale:SetPoint("TOPLEFT", 4, y)
+    slScale:SetWidth(220)
+
+    local resetPosBtn = T:CreateButton(pane, "Center Arrow Position", 160, 24, {
+        onClick = function()
+            RA.db.profile.arrowPos = { point = "TOP", relPoint = "TOP", x = 0, y = -110 }
+            if RA.GuideArrow and RA.GuideArrow.frame then
+                RA.GuideArrow.frame:ClearAllPoints()
+                RA.GuideArrow.frame:SetPoint("TOP", UIParent, "TOP", 0, -110)
+            end
+        end,
+    })
+    resetPosBtn:SetPoint("TOPLEFT", 4, y - 54)
+end
+
+local function BuildMapPane(pane)
+    local T = RA.Theme
+    local m = RA.db.profile.mapOverlay
+    local y = SectionHeader(pane, "World Map & Minimap Route Overlay", -4)
+
+    local function AddCB(text, key)
+        local c = T:CreateCheckbox(pane, text, m[key], function(v)
+            m[key] = v
+            if RA.MapOverlay then RA.MapOverlay:MarkDirty() end
+        end)
+        c:SetPoint("TOPLEFT", 4, y)
+        y = y - 24
+    end
+
+    AddCB("Show numbered pins & overlay on World Map", "worldMap")
+    AddCB("Show dashed route lines & arrowheads on World Map", "showRoute")
+    AddCB("Show objective/grind area radius circles", "showAreaCircles")
+    AddCB("Show dashed lead line from player to active step", "showLeadLine")
+    AddCB("Show numbered pins on Minimap", "minimap")
+    AddCB("Show circular-clipped dashed route on Minimap", "showMinimapRoute")
+
+    y = y - 10
+    local slPins = T:CreateSlider(pane, "Max Upcoming Pins", 3, 20, 1, m.maxUpcomingPins,
+        function(v) return tostring(math.floor(v + 0.5)) end,
+        function(v) m.maxUpcomingPins = math.floor(v + 0.5); RA.MapOverlay:MarkDirty() end)
+    slPins:SetPoint("TOPLEFT", 4, y)
+    slPins:SetWidth(195)
+
+    local slPinSz = T:CreateSlider(pane, "Pin Size Scale", 0.60, 1.60, 0.05, m.pinScale,
+        function(v) return string.format("%d%%", math.floor(v * 100 + 0.5)) end,
+        function(v) m.pinScale = v; RA.MapOverlay:MarkDirty() end)
+    slPinSz:SetPoint("LEFT", slPins, "RIGHT", 20, 0)
+    slPinSz:SetWidth(195)
+    y = y - 48
+
+    local slRoute = T:CreateSlider(pane, "Route Line Thickness", 0.60, 1.60, 0.05, m.routeScale,
+        function(v) return string.format("%d%%", math.floor(v * 100 + 0.5)) end,
+        function(v) m.routeScale = v; RA.MapOverlay:MarkDirty() end)
+    slRoute:SetPoint("TOPLEFT", 4, y)
+    slRoute:SetWidth(195)
+end
+
+local function BuildAutomationPane(pane)
+    local T = RA.Theme
+    local a = RA.db.profile.automation
+    local y = SectionHeader(pane, "Optional QoL Automation", -4)
+
+    local note = pane:CreateFontString(nil, "OVERLAY")
+    T:SetFont(note, 9)
+    note:SetPoint("TOPLEFT", 4, y)
+    note:SetPoint("TOPRIGHT", -4, y)
+    note:SetJustifyH("LEFT")
+    note:SetWordWrap(true)
+    note:SetTextColor(T.Colors.textMuted[1], T.Colors.textMuted[2], T.Colors.textMuted[3], 1)
+    note:SetText("Disabled by default so it doesn't conflict if you keep RestedXP's or Leatrix Plus's quest automation turned on. Only acts on quests in your active RestedArrow step.")
+    y = y - 34
+
+    local function AddCB(text, key)
+        local c = T:CreateCheckbox(pane, text, a[key], function(v) a[key] = v end)
+        c:SetPoint("TOPLEFT", 4, y)
+        y = y - 24
+    end
+
+    AddCB("Enable RestedArrow automation", "enabled")
+    AddCB("Auto-accept active step quests", "autoAccept")
+    AddCB("Auto-turn in active step quests (picks RXP reward when specified)", "autoTurnIn")
+    AddCB("Auto-bind Hearthstone on BIND steps", "autoBindHome")
+    AddCB("Auto-select Flight Master gossip on FLY / FP steps", "autoTaxiGossip")
+    AddCB("Auto-sell gray junk items at vendors", "autoSellJunk")
+    AddCB("Protect upcoming guide items from auto-sell", "protectUpcomingItems")
+    AddCB("Hold SHIFT while talking to NPC to pause automation", "holdShiftToPause")
+end
+
+local function BuildRXPPane(pane)
+    local T = RA.Theme
+    local r = RA.db.profile.rxp
+    local y = SectionHeader(pane, "RestedXP Integration (Live Runtime)", -4)
+
+    local function AddCB(text, key, cb)
+        local c = T:CreateCheckbox(pane, text, r[key], function(v)
+            r[key] = v
+            if cb then cb(v) end
+        end)
+        c:SetPoint("TOPLEFT", 4, y)
+        y = y - 24
+    end
+
+    AddCB("Hide native RestedXP guide windows (non-destructive)", "hideNativeUI", function()
+        RA.RXPAdapter:ApplyNativeUIVisibility()
+    end)
+    AddCB("Hide native RestedXP navigation arrow", "hideNativeArrow", function()
+        RA.RXPAdapter:ApplyNativeUIVisibility()
+    end)
+    AddCB("Hide native RestedXP map pins", "hideNativePins", function()
+        RA.RXPAdapter:ApplyNativeUIVisibility()
+    end)
+    AddCB("Mirror active guide & step back into RestedXP engine", "syncRXPGuide")
+    AddCB("Show other starter-race guides in picker", "includeLowPrioGuides")
+    AddCB("Show Survival / Hardcore guides in default tab", "includeHardcoreGuides")
+    AddCB("Include farming (+) guides in picker", "includeFarmGuides")
+
+    y = y - 10
+    local infoFS = pane:CreateFontString(nil, "OVERLAY")
+    T:SetFont(infoFS, 10)
+    infoFS:SetPoint("TOPLEFT", 4, y)
+    infoFS:SetPoint("TOPRIGHT", -4, y)
+    infoFS:SetJustifyH("LEFT")
+    infoFS:SetWordWrap(true)
+    infoFS:SetTextColor(T.Colors.textMuted[1], T.Colors.textMuted[2], T.Colors.textMuted[3], 1)
+    pane.infoFS = infoFS
+
+    local rescanBtn = T:CreateButton(pane, "Rescan RXP Guides", 150, 24, {
+        primary = true,
+        onClick = function()
+            RA.RXPAdapter:InvalidateGuideCache()
+            local n = RA.RXPAdapter:RefreshIndex()
+            RA:Print(("Rescanned %d RestedXP guides."):format(n))
+            S:UpdateDiagnostics()
+        end,
+    })
+    rescanBtn:SetPoint("TOPLEFT", 4, y - 42)
+
+    local resetBtn = T:CreateButton(pane, "Reset All Settings", 150, 24, {
+        danger = true,
+        onClick = function()
+            RA.SavedVars:ResetProfile()
+            RA.RXPAdapter:ApplyNativeUIVisibility()
+            if RA.MinimapButton then RA.MinimapButton:Refresh() end
+            RA:RequestRefresh("RESET_PROFILE", true)
+            RA:Print("Settings reset to defaults.")
+            frame:Hide()
+            frame = nil
+            wipe(tabBtns)
+            wipe(tabPanes)
+        end,
+    })
+    resetBtn:SetPoint("LEFT", rescanBtn, "RIGHT", 12, 0)
+end
+
+function S:UpdateDiagnostics()
+    local pane = tabPanes["rxp"]
+    if not (pane and pane.infoFS) then return end
+    local rxpVer = _G.RXP and _G.RXP.release or "Loaded"
+    local qdb = RA.QuestDBBridge:IsAvailable()
+        and ("|cff4ade80Connected|r (" .. tostring(_G.LibQuestieDB and _G.LibQuestieDB.readMode or "global") .. ")")
+        or "|cfffacc15Not installed|r (enable QuestieDB for full prerequisite auditing)"
+    pane.infoFS:SetText(string.format(
+        "RestedXP Guides: |cff4ade80%d indexed|r (%s)\nQuestieDB Enrichment: %s",
+        RA.RXPAdapter:GetGuideCount(), tostring(rxpVer), qdb
+    ))
+end
+
+local function SelectTab(tabId)
+    local T = RA.Theme
+    activeTab = tabId
+    for id, btn in pairs(tabBtns) do
+        if id == tabId then
+            btn:SetColors({ 0.14, 0.44, 0.42, 1.0 }, T.Colors.accent, { 0.18, 0.54, 0.51, 1.0 })
+        else
+            btn:SetColors(T.Colors.bgButton, T.Colors.borderSoft, T.Colors.bgHover)
+        end
+    end
+    for id, pane in pairs(tabPanes) do
+        pane:SetShown(id == tabId)
+    end
+    if tabId == "rxp" then S:UpdateDiagnostics() end
+end
+
+local function EnsureFrame()
+    if frame then return frame end
+    local T = RA.Theme
+    frameSeq = frameSeq + 1
+    local fName = frameSeq == 1 and "RestedArrowSettingsFrame" or ("RestedArrowSettingsFrame" .. frameSeq)
+    frame = T:CreatePanel(fName, UIParent, T.Colors.bgPopup, T.Colors.borderAccent)
+    frame:SetSize(560, 420)
+    frame:SetPoint("CENTER", UIParent, "CENTER", 0, 30)
+    frame:SetFrameStrata("DIALOG")
+    frame:SetClampedToScreen(true)
+    frame:EnableMouse(true)
+    RA:MakeDraggable(frame, {})
+    RegisterEscape(fName)
+
+    local hdr = CreateFrame("Frame", nil, frame, RA:GetBackdropTemplate())
+    hdr:SetHeight(32)
+    hdr:SetPoint("TOPLEFT", 0, 0)
+    hdr:SetPoint("TOPRIGHT", 0, 0)
+    T:ApplyBackdrop(hdr, T.Colors.bgHeader, T.Colors.border)
+    RA:AddDragHandle(hdr, frame)
+
+    local bar = hdr:CreateTexture(nil, "OVERLAY")
+    bar:SetSize(3, 30)
+    bar:SetPoint("LEFT", 1, 0)
+    bar:SetColorTexture(T.Colors.accent[1], T.Colors.accent[2], T.Colors.accent[3], 1)
+
+    local title = hdr:CreateFontString(nil, "OVERLAY")
+    T:SetFont(title, 12)
+    title:SetPoint("LEFT", 12, 0)
+    title:SetText("|cff4fd1c5Rested|r|cfff6e05eArrow|r  Settings  |cff64748bv" .. RA.VERSION .. "|r")
+
+    local close = T:CreateButton(hdr, "×", 22, 20, {
+        fontSize = 14,
+        bg = { 0, 0, 0, 0 },
+        border = { 0, 0, 0, 0 },
+        onClick = function() frame:Hide() end,
+    })
+    close:SetPoint("RIGHT", -5, 0)
+
+    -- Left Sidebar Tabs
+    local side = T:CreatePanel(nil, frame, T.Colors.bgSubtle, T.Colors.borderSoft)
+    side:SetPoint("TOPLEFT", 10, -42)
+    side:SetPoint("BOTTOMLEFT", 10, 10)
+    side:SetWidth(108)
+
+    local ty = -8
+    for _, tab in ipairs(TABS) do
+        local b = T:CreateButton(side, tab.label, 94, 26, {
+            fontSize = 10,
+            onClick = function() SelectTab(tab.id) end,
+        })
+        b:SetPoint("TOP", 0, ty)
+        tabBtns[tab.id] = b
+        ty = ty - 31
+    end
+
+    -- Content Area
+    local content = T:CreatePanel(nil, frame, T.Colors.bgCard, T.Colors.borderSoft)
+    content:SetPoint("TOPLEFT", side, "TOPRIGHT", 8, 0)
+    content:SetPoint("BOTTOMRIGHT", -10, 10)
+
+    local builders = {
+        general = BuildGeneralPane,
+        sync = BuildSyncPane,
+        arrow = BuildArrowPane,
+        map = BuildMapPane,
+        automation = BuildAutomationPane,
+        rxp = BuildRXPPane,
+    }
+
+    for _, tab in ipairs(TABS) do
+        local p = CreateFrame("Frame", nil, content)
+        p:SetPoint("TOPLEFT", 10, -10)
+        p:SetPoint("BOTTOMRIGHT", -10, 10)
+        builders[tab.id](p)
+        p:Hide()
+        tabPanes[tab.id] = p
+    end
+
+    SelectTab(activeTab)
+    frame:Hide()
+    return frame
+end
+
+function S:Show()
+    local f = EnsureFrame()
+    self:UpdateDiagnostics()
+    f:Show()
+end
+
+function S:Hide()
+    if frame then frame:Hide() end
+end
+
+function S:Toggle()
+    if frame and frame:IsShown() then
+        self:Hide()
+    else
+        self:Show()
+    end
+end
