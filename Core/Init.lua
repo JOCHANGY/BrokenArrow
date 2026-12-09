@@ -500,9 +500,12 @@ RegisterSafeEvent(eventFrame, "PLAYER_LOGIN")
 RegisterSafeEvent(eventFrame, "PLAYER_ENTERING_WORLD")
 
 eventFrame:SetScript("OnEvent", function(_, event, arg1, arg2, arg3)
-    if event == "ADDON_LOADED" and arg1 == ADDON_NAME then
-        if RA.SavedVars then
+    if event == "ADDON_LOADED" then
+        if arg1 == ADDON_NAME and RA.SavedVars then
             RA.SavedVars:Initialize()
+        elseif arg1 == "Blizzard_WorldMap" and RA.MapOverlay and RA.MapOverlay.EnsureWorldMap then
+            RA.MapOverlay:EnsureWorldMap()
+            RA.MapOverlay:MarkDirty()
         end
         return
     end

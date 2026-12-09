@@ -7,6 +7,7 @@ local function PrintHelp()
     RA:Print("Commands (|cff4fd1c5/ra|r or |cff4fd1c5/restedarrow|r):")
     DEFAULT_CHAT_FRAME:AddMessage("  |cfff6e05e/ra|r — Toggle main guide window")
     DEFAULT_CHAT_FRAME:AddMessage("  |cfff6e05e/ra sync|r — Run Smart Sync on active guide")
+    DEFAULT_CHAT_FRAME:AddMessage("  |cfff6e05e/ra route|r — Toggle Smart Batch vs Sequential routing (|cff94a3b8smart|linear|refresh|r)")
     DEFAULT_CHAT_FRAME:AddMessage("  |cfff6e05e/ra pick|r — Open Smart Guide Picker")
     DEFAULT_CHAT_FRAME:AddMessage("  |cfff6e05e/ra next|r / |cfff6e05e/ra prev|r — Step forward / backward")
     DEFAULT_CHAT_FRAME:AddMessage("  |cfff6e05e/ra low|r — Open Low-Level (gray/green) Quest Skipper")
@@ -17,6 +18,7 @@ local function PrintHelp()
     DEFAULT_CHAT_FRAME:AddMessage("  |cfff6e05e/ra settings|r — Open Settings window")
     DEFAULT_CHAT_FRAME:AddMessage("  |cfff6e05e/ra reset|r — Reset progress & skipped quests for current guide")
     DEFAULT_CHAT_FRAME:AddMessage("  |cfff6e05e/ra status|r — Print loaded guide & DB diagnostics")
+    DEFAULT_CHAT_FRAME:AddMessage("  |cfff6e05e/ra mapdebug|r — Print World Map overlay layer diagnostics")
 end
 
 local function HandleCommand(msg)
@@ -32,6 +34,27 @@ local function HandleCommand(msg)
     elseif cmd == "sync" then
         RA.SyncEngine:SmartSyncCurrentGuide(true)
         RA:RequestRefresh("SLASH_SYNC", true)
+    elseif cmd == "route" or cmd == "batch" then
+        local sub = arg:lower()
+        if sub == "smart" or sub == "batch" or sub == "on" then
+            RA.SyncEngine:SetRouteMode("smart")
+            RA:Print("Routing mode: |cff4fd1c5Smart Batch|r (multi-quest pickup & optimal order).")
+        elseif sub == "sequential" or sub == "linear" or sub == "off" then
+            RA.SyncEngine:SetRouteMode("sequential")
+            RA:Print("Routing mode: |cfff6e05eSequential|r (original RestedXP step order).")
+        elseif sub == "refresh" or sub == "recalc" then
+            if RA.RouteOptimizer then RA.RouteOptimizer:ResetSession() end
+            RA:RequestRefresh("SLASH_ROUTE_REFRESH", true)
+            RA:Print("Recalculated optimal multi-quest route.")
+        else
+            RA.SyncEngine:ToggleRouteMode()
+        end
+    elseif cmd == "mapdebug" then
+        if RA.MapOverlay and RA.MapOverlay.PrintDiagnostics then
+            RA.MapOverlay:PrintDiagnostics()
+        else
+            RA:Print("MapOverlay not initialized.")
+        end
     elseif cmd == "pick" or cmd == "picker" or cmd == "guides" then
         if RA.GuidePicker then RA.GuidePicker:Toggle() end
     elseif cmd == "next" then
@@ -80,18 +103,23 @@ local function HandleCommand(msg)
     elseif cmd == "status" then
         local g = RA.SyncEngine:GetActiveGuide()
         local done, total, pct = RA.SyncEngine:GetGuideProgressStats()
-        RA:Print(("v%s | RXPGuides: %s (%d guides indexed) | QuestieDB: %s | Sync Mode: %s"):format(
+        RA:Print(("v%s | RXPGuides: %s (%d guides indexed) | QuestieDB: %s | Sync: %s | Route: %s"):format(
             RA.VERSION,
             RA.RXPAdapter:IsRXPLoaded() and "OK" or "MISSING",
             RA.RXPAdapter:GetGuideCount(),
             RA.QuestDBBridge:IsAvailable() and "OK" or "Not loaded",
-            RA.db.profile.sync.mode
+            RA.db.profile.sync.mode,
+            RA.SyncEngine:GetRouteMode()
         ))
         if g then
             local audit = RA.SyncEngine:GetActiveAudit()
             local low = RA.SyncEngine:GetLowQuestSummary()
-            RA:Print(("Active: %s (Step %d/%d, %d%% done) | Gray: %d | Green: %d | Missing prereqs: %d"):format(
-                g.name, RA.SyncEngine:GetCurrentStepIndex(), total, pct,
+            local rSum = RA.SyncEngine:GetRouteSummary()
+            local rInfo = (RA.SyncEngine:IsSmartRouteActive() and rSum)
+                and string.format(" | Batch: %d stops (%d quests, %d log)", #rSum.stops, rSum.totalQuests or 0, rSum.extraLogCount or 0)
+                or ""
+            RA:Print(("Active: %s (Step %d/%d, %d%% done%s) | Gray: %d | Green: %d | Missing prereqs: %d"):format(
+                g.name, RA.SyncEngine:GetCurrentStepIndex(), total, pct, rInfo,
                 #(low.gray or {}), #(low.green or {}), audit and #audit.missing or 0
             ))
         else

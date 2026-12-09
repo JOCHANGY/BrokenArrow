@@ -165,6 +165,9 @@ function T:CreateButton(parent, label, width, height, opts)
     if opts.tooltip then
         btn._tooltip = opts.tooltip
     end
+    if opts.tooltipAnchor then
+        btn._tooltipAnchor = opts.tooltipAnchor
+    end
     if opts.onClick then
         btn:SetScript("OnClick", opts.onClick)
     end

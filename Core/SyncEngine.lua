@@ -19,6 +19,7 @@ local fpLearnedAt = {}      -- [stepId] = true
 local ready = false
 local focusWaypointOverride = nil
 local loopWaypointIndex = {}-- [stepId] = wpIndex
+local activeRoute = nil       -- output of RA.RouteOptimizer:BuildOptimalRoute()
 
 local HEARTH_SPELLS = {
     [8690] = true,   -- Hearthstone
@@ -112,11 +113,161 @@ function Engine:SetBrowsing(flag)
     RA.charDB.browsingByGuide[activeGuide.key] = flag and true or false
 end
 
+function Engine:GetRouteMode()
+    local mode = RA.db and RA.db.profile and RA.db.profile.routing and RA.db.profile.routing.mode
+    return (mode == "sequential") and "sequential" or "smart"
+end
+
+function Engine:IsSmartRouteActive()
+    if self:GetRouteMode() ~= "smart" then return false end
+    if self:IsBrowsing() then return false end
+    if self:GetActiveCatchUpStep() then return false end
+    return activeRoute ~= nil and activeRoute.stops ~= nil and #activeRoute.stops > 0
+end
+
+function Engine:SetRouteMode(mode)
+    if not (RA.db and RA.db.profile and RA.db.profile.routing) then return end
+    local normMode = (mode == "sequential" or mode == "linear") and "sequential" or "smart"
+    RA.db.profile.routing.mode = normMode
+    focusWaypointOverride = nil
+    if normMode == "smart" then
+        self:SetBrowsing(false)
+        if RA.RouteOptimizer then RA.RouteOptimizer:ResetSession() end
+    end
+    RA:RequestRefresh("ROUTE_MODE", true)
+end
+
+function Engine:ToggleRouteMode()
+    local nextMode = self:GetRouteMode() == "smart" and "sequential" or "smart"
+    self:SetRouteMode(nextMode)
+    if nextMode == "smart" then
+        RA:Print("Routing mode: |cff4fd1c5Smart Batch|r (multi-quest pickup & optimal order).")
+    else
+        RA:Print("Routing mode: |cfff6e05eSequential|r (original RestedXP step order).")
+    end
+end
+
+function Engine:GetRouteStops()
+    return (activeRoute and activeRoute.stops) or {}
+end
+
+function Engine:GetQueuedStops()
+    return (activeRoute and activeRoute.queued) or {}
+end
+
+function Engine:GetRouteSummary()
+    return activeRoute
+end
+
+function Engine:GetActiveBatchQuestSet(wantKind)
+    local set = {}
+    local any = false
+    if self:IsSmartRouteActive() and activeRoute.readyTasks then
+        for i = 1, #activeRoute.readyTasks do
+            local seg = activeRoute.readyTasks[i].seg
+            if seg and seg.kind == wantKind and seg.questId and not self:IsQuestSkipped(seg.questId) then
+                set[seg.questId] = seg
+                any = true
+            end
+        end
+        return any and set or nil
+    end
+    local step = self:GetCurrentStep()
+    if not step then return nil end
+    for _, seg in ipairs(step.segments) do
+        if seg.kind == wantKind and seg.questId and not self:IsQuestSkipped(seg.questId) then
+            set[seg.questId] = seg
+            any = true
+        end
+    end
+    return any and set or nil
+end
+
+function Engine:HasActiveBatchKind(kindA, kindB)
+    if self:IsSmartRouteActive() and activeRoute.readyTasks then
+        for i = 1, #activeRoute.readyTasks do
+            local k = activeRoute.readyTasks[i].kind
+            if k == kindA or (kindB and k == kindB) then
+                return true
+            end
+        end
+        return false
+    end
+    local step = self:GetCurrentStep()
+    if not step then return false end
+    for _, seg in ipairs(step.segments) do
+        if seg.kind == kindA or (kindB and seg.kind == kindB) then
+            return true
+        end
+    end
+    return false
+end
+
+function Engine:DeferRouteTask(taskKey)
+    if not (taskKey and RA.RouteOptimizer) then return end
+    RA.RouteOptimizer:DeferTask(taskKey)
+    focusWaypointOverride = nil
+    RA:RequestRefresh("DEFER_TASK", true)
+end
+
+function Engine:DeferRouteStop(stopObj)
+    if not (stopObj and stopObj.taskMeta and RA.RouteOptimizer) then return end
+    for i = 1, #stopObj.taskMeta do
+        local m = stopObj.taskMeta[i]
+        if m and m.taskKey then
+            RA.RouteOptimizer:DeferTask(m.taskKey)
+        end
+    end
+    focusWaypointOverride = nil
+    RA:RequestRefresh("DEFER_STOP", true)
+end
+
+function Engine:CheckPlayerMovedForReroute()
+    if not (activeGuide and activeGuide.steps and RA.RouteOptimizer) then return end
+    if self:GetRouteMode() ~= "smart" or self:IsBrowsing() or self:GetActiveCatchUpStep() then return end
+    local threshold = (RA.db and RA.db.profile and RA.db.profile.routing and RA.db.profile.routing.rerouteMoveDistance) or 60
+    if not RA.RouteOptimizer:HasPlayerMovedEnough(threshold) then return end
+
+    local prevKey = activeRoute and activeRoute.stops and activeRoute.stops[1] and activeRoute.stops[1].stopKey
+    local prevSig = ""
+    if activeRoute and activeRoute.stops then
+        local p = {}
+        for i = 1, #activeRoute.stops do p[i] = activeRoute.stops[i].stopKey end
+        prevSig = table.concat(p, ">>")
+    end
+
+    local newRoute = RA.RouteOptimizer:BuildOptimalRoute(activeGuide, stepStates, currentStepIndex, "MOVED")
+    activeRoute = newRoute
+
+    local newKey = newRoute and newRoute.stops and newRoute.stops[1] and newRoute.stops[1].stopKey
+    local newSig = ""
+    if newRoute and newRoute.stops then
+        local p = {}
+        for i = 1, #newRoute.stops do p[i] = newRoute.stops[i].stopKey end
+        newSig = table.concat(p, ">>")
+    end
+
+    if newKey ~= prevKey then
+        if RA.ActionBar then RA.ActionBar:Refresh() end
+        if RA.GuideArrow then RA.GuideArrow:Refresh() end
+    end
+    if newSig ~= prevSig then
+        if RA.MapOverlay then RA.MapOverlay:MarkDirty() end
+    end
+    if RA.MainWindow then
+        RA.MainWindow:Refresh()
+    end
+end
+
 function Engine:GetCurrentStep()
     local cuStep = self:GetActiveCatchUpStep()
     if cuStep and not self:IsBrowsing() then
         local stState = self:EvaluateSingleStep(cuStep, nil, false)
         return cuStep, stState, true
+    end
+    if self:IsSmartRouteActive() then
+        local stop = activeRoute.stops[1]
+        return stop, stop._state, false
     end
     if not activeGuide or not activeGuide.steps then return nil, nil, false end
     local st = activeGuide.steps[currentStepIndex]
@@ -126,6 +277,7 @@ end
 function Engine:SetFocusWaypoint(wp)
     focusWaypointOverride = wp
     if RA.GuideArrow then RA.GuideArrow:Refresh() end
+    if RA.MapOverlay then RA.MapOverlay:MarkDirty() end
 end
 
 function Engine:GetFocusWaypoint()
@@ -195,6 +347,24 @@ function Engine:ToggleManualStepComplete(stepIndex)
         return
     end
     if not activeGuide then return end
+    if not stepIndex and self:IsSmartRouteActive() then
+        local stop = activeRoute.stops[1]
+        local gk = activeGuide.key
+        RA.charDB.manualSegments[gk] = RA.charDB.manualSegments[gk] or {}
+        for i = 1, #stop.segments do
+            local seg = stop.segments[i]
+            local meta = stop.taskMeta and stop.taskMeta[i]
+            if meta and meta.isExtraLog then
+                if RA.RouteOptimizer and meta.taskKey then
+                    RA.RouteOptimizer:DeferTask(meta.taskKey)
+                end
+            elseif seg and seg.key then
+                RA.charDB.manualSegments[gk][seg.key] = true
+            end
+        end
+        focusWaypointOverride = nil
+        return
+    end
     local idx = stepIndex or currentStepIndex
     local st = activeGuide.steps[idx]
     if not st then return end
@@ -262,32 +432,49 @@ end
 -- Live event trackers (merchant, trainer, hearth, flight point, taxi)
 --------------------------------------------------------------------------------
 
+local function MarkActiveStepFlag(tbl, matchKind)
+    if not activeGuide then return end
+    local st = activeGuide.steps[currentStepIndex]
+    if st then tbl[st.stepId] = true end
+    if Engine:IsSmartRouteActive() then
+        local stop = activeRoute.stops[1]
+        if stop and stop.sourceStepIndices then
+            for i = 1, #stop.sourceStepIndices do
+                local src = activeGuide.steps[stop.sourceStepIndices[i]]
+                if src then tbl[src.stepId] = true end
+            end
+        end
+        if matchKind and activeRoute.readyTasks then
+            for i = 1, #activeRoute.readyTasks do
+                local t = activeRoute.readyTasks[i]
+                if t.kind == matchKind and t.sourceStep then
+                    tbl[t.sourceStep.stepId] = true
+                end
+            end
+        end
+    end
+end
+
 function Engine:OnPlayerSpellCast(spellId)
-    if HEARTH_SPELLS[spellId] and activeGuide then
-        local st = activeGuide.steps[currentStepIndex]
-        if st then hearthCastAt[st.stepId] = true end
+    if HEARTH_SPELLS[spellId] then
+        MarkActiveStepFlag(hearthCastAt, "HEARTH")
     end
 end
 
 function Engine:OnMerchantEvent(event)
-    if event == "MERCHANT_SHOW" and activeGuide then
-        local st = activeGuide.steps[currentStepIndex]
-        if st then merchantVisitedAt[st.stepId] = true end
+    if event == "MERCHANT_SHOW" then
+        MarkActiveStepFlag(merchantVisitedAt, "VENDOR")
     end
 end
 
 function Engine:OnTrainerEvent(event)
-    if event == "TRAINER_SHOW" and activeGuide then
-        local st = activeGuide.steps[currentStepIndex]
-        if st then trainerVisitedAt[st.stepId] = true end
+    if event == "TRAINER_SHOW" then
+        MarkActiveStepFlag(trainerVisitedAt, "TRAIN")
     end
 end
 
 function Engine:OnFlightPointLearned()
-    if activeGuide then
-        local st = activeGuide.steps[currentStepIndex]
-        if st then fpLearnedAt[st.stepId] = true end
-    end
+    MarkActiveStepFlag(fpLearnedAt, "FP")
 end
 
 function Engine:OnTaxiMapOpened()
@@ -308,10 +495,11 @@ end
 
 function Engine:MarkWaypointArrived(stepObj)
     if not stepObj or not activeGuide then return end
-    local key = activeGuide.key .. ":" .. tostring(stepObj.stepId)
+    local target = (stepObj.isRouteStop and stepObj.primarySourceStep) or stepObj
+    local key = activeGuide.key .. ":" .. tostring(target.stepId)
     if not arrivedWaypoints[key] then
         arrivedWaypoints[key] = true
-        if stepObj.isTravelOnly then
+        if target.isTravelOnly then
             RA:RequestRefresh("WAYPOINT_ARRIVED", true)
         end
     end
@@ -328,6 +516,30 @@ function Engine:GetActiveWaypointForStep(stepObj, stepState)
         return focusWaypointOverride
     end
     if not stepObj then return nil end
+
+    -- For clustered Smart Batch stops, guide to the closest incomplete task inside the stop
+    if stepObj.isRouteStop and not stepObj.isLoop and RA.RouteOptimizer then
+        local pPos = RA.RouteOptimizer:GetPlayerPosition()
+        if pPos then
+            local bestWP, bestD = nil, nil
+            for i = 1, #stepObj.segments do
+                local seg = stepObj.segments[i]
+                local ss = stepState and stepState.segStates and stepState.segStates[i]
+                local meta = stepObj.taskMeta and stepObj.taskMeta[i]
+                local wp = (meta and meta.waypoint) or seg.waypoint
+                if seg.actionable and (not ss or (not ss.done and not ss.skipped)) and wp then
+                    local d = RA.RouteOptimizer:DistanceYards(pPos, wp)
+                    -- Small tie preference so TURNIN executes before ACCEPT at the exact same NPC
+                    if d and seg.kind == "TURNIN" then d = d - 4 end
+                    if d and (not bestD or d < bestD) then
+                        bestD = d
+                        bestWP = wp
+                    end
+                end
+            end
+            if bestWP then return bestWP end
+        end
+    end
 
     -- First try the waypoint linked to the first incomplete actionable segment
     if stepState and stepState.segStates then
@@ -850,6 +1062,7 @@ function Engine:EvaluateActiveGuide(reason)
         wipe(stickyActive)
         wipe(heldTurnIns)
         activeAudit = nil
+        activeRoute = nil
         lowQuestSummary = { gray = {}, green = {} }
         return
     end
@@ -947,6 +1160,46 @@ function Engine:EvaluateActiveGuide(reason)
 
     -- Compute filtered audit from current step onward for UI alert pills
     activeAudit = RA.PrereqAuditor:AuditGuide(activeGuide, currentStepIndex, false)
+
+    -- Compute multi-quest batched optimal route when Smart Route mode is enabled
+    if self:GetRouteMode() == "smart" and not self:IsBrowsing() and RA.RouteOptimizer then
+        local lastSs = stepStates[#steps]
+        local guideDone = (#steps > 0 and currentStepIndex == #steps and lastSs and (lastSs.status == "DONE" or lastSs.status == "SKIPPED"))
+        if guideDone then
+            activeRoute = nil
+        else
+            activeRoute = RA.RouteOptimizer:BuildOptimalRoute(activeGuide, stepStates, currentStepIndex, reason)
+            -- Auto-clear a clicked focus waypoint if its quest/stop was just completed
+            if focusWaypointOverride and activeRoute and (reason == "QUEST_ACCEPTED" or reason == "QUEST_TURNED_IN" or reason == "QUEST_LOG_UPDATE" or reason == "BAG_UPDATE_DELAYED") then
+                local stillPresent = false
+                local checkLists = { activeRoute.stops or {}, activeRoute.queued or {} }
+                for li = 1, 2 do
+                    for si = 1, #checkLists[li] do
+                        local st = checkLists[li][si]
+                        local pw = st.primaryWaypoint
+                        if pw and (pw == focusWaypointOverride or (pw.mapID == focusWaypointOverride.mapID and math.abs((pw.x or 0) - (focusWaypointOverride.x or 0)) < 0.05 and math.abs((pw.y or 0) - (focusWaypointOverride.y or 0)) < 0.05)) then
+                            stillPresent = true
+                            break
+                        end
+                        for ti = 1, #(st.taskMeta or {}) do
+                            local tw = st.taskMeta[ti] and st.taskMeta[ti].waypoint
+                            if tw and (tw == focusWaypointOverride or (tw.mapID == focusWaypointOverride.mapID and math.abs((tw.x or 0) - (focusWaypointOverride.x or 0)) < 0.05 and math.abs((tw.y or 0) - (focusWaypointOverride.y or 0)) < 0.05)) then
+                                stillPresent = true
+                                break
+                            end
+                        end
+                        if stillPresent then break end
+                    end
+                    if stillPresent then break end
+                end
+                if not stillPresent then
+                    focusWaypointOverride = nil
+                end
+            end
+        end
+    else
+        activeRoute = nil
+    end
 end
 
 -- Jump directly to the smartest frontier step in the active guide
@@ -954,6 +1207,7 @@ function Engine:SmartSyncCurrentGuide(announce, skipPrompts)
     if not activeGuide or not activeGuide.steps or #activeGuide.steps == 0 then return 1 end
     self:SetBrowsing(false)
     focusWaypointOverride = nil
+    if RA.RouteOptimizer then RA.RouteOptimizer:ClearDeferred() end
 
     -- Temporarily evaluate from step 1
     currentStepIndex = 1
@@ -1094,7 +1348,9 @@ function Engine:LoadGuide(guideKey, opts)
     activeGuide = norm
     RA.charDB.activeGuideKey = norm.key
     focusWaypointOverride = nil
+    activeRoute = nil
     wipe(loopWaypointIndex)
+    if RA.RouteOptimizer then RA.RouteOptimizer:ResetSession() end
 
     local savedIdx = RA.charDB.stepIndexByGuide[norm.key]
     if opts.smartSync or not savedIdx then

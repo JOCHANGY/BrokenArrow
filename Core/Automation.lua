@@ -12,9 +12,13 @@ local function ShouldRun()
     return true
 end
 
--- Check if a questId is wanted for ACCEPT or TURNIN on the active step (or catch-up step)
+-- Check if a questId is wanted for ACCEPT or TURNIN on the active step or Smart Batch hub pool
 local function GetStepQuestSet(wantKind)
-    local step = RA.SyncEngine and RA.SyncEngine:GetCurrentStep()
+    if not RA.SyncEngine then return nil end
+    if RA.SyncEngine.GetActiveBatchQuestSet then
+        return RA.SyncEngine:GetActiveBatchQuestSet(wantKind)
+    end
+    local step = RA.SyncEngine:GetCurrentStep()
     if not step then return nil end
     local set = {}
     local any = false
@@ -87,14 +91,10 @@ local function OnGossipShow()
             end
         end
 
-        -- Innkeeper / Taxi gossip for HOME / FLY / FP steps
-        local step = RA.SyncEngine:GetCurrentStep()
-        if step and C_GossipInfo.GetOptions and C_GossipInfo.SelectOption then
-            local wantBinder, wantTaxi = false, false
-            for _, seg in ipairs(step.segments) do
-                if seg.kind == "HOME" and cfg.autoBindHome then wantBinder = true end
-                if (seg.kind == "FLY" or seg.kind == "FP") and cfg.autoTaxiGossip then wantTaxi = true end
-            end
+        -- Innkeeper / Taxi gossip for HOME / FLY / FP steps (also covers hub batch utilities)
+        if RA.SyncEngine and C_GossipInfo.GetOptions and C_GossipInfo.SelectOption then
+            local wantBinder = cfg.autoBindHome and RA.SyncEngine:HasActiveBatchKind("HOME")
+            local wantTaxi = cfg.autoTaxiGossip and RA.SyncEngine:HasActiveBatchKind("FLY", "FP")
             if wantBinder or wantTaxi then
                 for _, opt in ipairs(C_GossipInfo.GetOptions() or {}) do
                     if wantBinder and (opt.icon == 132052 or opt.icon == 136458) and opt.gossipOptionID then
@@ -177,21 +177,15 @@ end
 
 local function OnConfirmBinder()
     if not ShouldRun() or not RA.db.profile.automation.autoBindHome then return end
-    local step = RA.SyncEngine:GetCurrentStep()
-    if not step then return end
-    for _, seg in ipairs(step.segments) do
-        if seg.kind == "HOME" then
-            if C_PlayerInteractionManager and C_PlayerInteractionManager.ConfirmationInteraction and Enum and Enum.PlayerInteractionType then
-                C_PlayerInteractionManager.ConfirmationInteraction(Enum.PlayerInteractionType.Binder)
-                C_PlayerInteractionManager.ClearInteraction(Enum.PlayerInteractionType.Binder)
-            elseif _G.ConfirmBinder then
-                _G.ConfirmBinder()
-            end
-            if _G.StaticPopup1 and _G.StaticPopup1:IsShown() then
-                _G.StaticPopup1:Hide()
-            end
-            return
-        end
+    if not (RA.SyncEngine and RA.SyncEngine:HasActiveBatchKind("HOME")) then return end
+    if C_PlayerInteractionManager and C_PlayerInteractionManager.ConfirmationInteraction and Enum and Enum.PlayerInteractionType then
+        C_PlayerInteractionManager.ConfirmationInteraction(Enum.PlayerInteractionType.Binder)
+        C_PlayerInteractionManager.ClearInteraction(Enum.PlayerInteractionType.Binder)
+    elseif _G.ConfirmBinder then
+        _G.ConfirmBinder()
+    end
+    if _G.StaticPopup1 and _G.StaticPopup1:IsShown() then
+        _G.StaticPopup1:Hide()
     end
 end
 

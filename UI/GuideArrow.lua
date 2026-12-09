@@ -137,6 +137,21 @@ local function SetStatusBadge(text, color)
 end
 
 local function GetShortActionText(step, state, wp)
+    if step and step.isRouteStop and state and state.segStates then
+        -- Match the exact incomplete segment whose waypoint the arrow is currently targeting
+        if wp then
+            for i = 1, #step.segments do
+                local seg = step.segments[i]
+                local ss = state.segStates[i]
+                local meta = step.taskMeta and step.taskMeta[i]
+                local swp = (meta and meta.waypoint) or seg.waypoint
+                if seg.actionable and ss and not ss.done and not ss.skipped and swp == wp then
+                    local txt = RA.TextFormatter:FormatSegmentText(seg, ss)
+                    return RA.TextFormatter:Truncate(RA.TextFormatter:StripMarkup(txt), 48)
+                end
+            end
+        end
+    end
     if wp and wp.title and wp.title ~= "" then
         return RA.TextFormatter:Truncate(RA.TextFormatter:StripMarkup(wp.title), 48)
     end
@@ -211,6 +226,15 @@ local function UpdateArrowTick(dt)
         zoneHint = "Focused waypoint (right-click to clear)"
     elseif isCatchUp then
         zoneHint = "Catch-Up prerequisite"
+    elseif step.isRouteStop then
+        local stops = RA.SyncEngine:GetRouteStops()
+        local nStops = #stops
+        local nSegs = #step.segments
+        if nSegs > 1 then
+            zoneHint = string.format("%s  •  Stop 1/%d (%d tasks)", step.stopLabel or "BATCH", nStops, nSegs)
+        elseif nStops > 1 then
+            zoneHint = string.format("%s  •  Stop 1/%d", step.stopLabel or "BATCH", nStops)
+        end
     end
     frame.zoneText:SetText(zoneHint)
     frame.titleText:SetText(cfg.showTitle and actionLabel or "")
@@ -403,6 +427,15 @@ function GA:Initialize()
             onClick = function()
                 RA.db.profile.arrow.locked = not RA.db.profile.arrow.locked
                 RA:Print(RA.db.profile.arrow.locked and "Arrow locked." or "Arrow unlocked.")
+            end,
+        }
+        items[#items + 1] = {
+            text = RA.SyncEngine:GetRouteMode() == "smart"
+                and "Switch to Sequential Order"
+                or "Switch to Smart Batch Route",
+            color = T.Colors.gold,
+            onClick = function()
+                RA.SyncEngine:ToggleRouteMode()
             end,
         }
         items[#items + 1] = {

@@ -49,8 +49,21 @@ local function AcquireCard(parent)
         divider:SetColorTexture(1, 1, 1, 0.06)
         card.divider = divider
 
+        card:SetScript("OnEnter", function(s)
+            if s._tooltipFn and not GameTooltip:IsForbidden() then
+                GameTooltip:SetOwner(s, "ANCHOR_LEFT")
+                GameTooltip:ClearLines()
+                s._tooltipFn(GameTooltip)
+                GameTooltip:Show()
+            end
+        end)
+        card:SetScript("OnLeave", function()
+            if not GameTooltip:IsForbidden() then GameTooltip:Hide() end
+        end)
+
         cardPool[usedCards] = card
     end
+    card._tooltipFn = nil
     card:SetParent(parent)
     card:Show()
     return card
@@ -141,12 +154,17 @@ local function AcquireSegRow(parent)
     return row
 end
 
-local function OpenSegmentMenu(stepObj, seg, segState)
+local function OpenSegmentMenu(stepObj, seg, segState, taskMeta)
     local T = RA.Theme
+    local isRouteStop = stepObj.isRouteStop == true
+    local isPreview = stepObj.isPreview == true
+    local isExtraLog = taskMeta and taskMeta.isExtraLog == true
+    local srcStepIdx = (taskMeta and taskMeta.stepIndex) or (not isExtraLog and stepObj.index > 0 and stepObj.index) or nil
+
     local items = {
         { text = stepObj.title or ("Step " .. tostring(stepObj.index)), isHeader = true },
     }
-    if seg.actionable and not stepObj.isCatchUp then
+    if seg.actionable and not stepObj.isCatchUp and not isPreview and not isExtraLog then
         items[#items + 1] = {
             text = (segState and segState.manual) and "Unmark Manual Complete" or "Mark Line Complete",
             onClick = function()
@@ -154,13 +172,32 @@ local function OpenSegmentMenu(stepObj, seg, segState)
             end,
         }
     end
-    local wp = seg.waypoint or stepObj.primaryWaypoint
+    local wp = (taskMeta and taskMeta.waypoint) or seg.waypoint or stepObj.primaryWaypoint
     if wp then
         items[#items + 1] = {
             text = "Focus 3D Arrow Here",
             color = T.Colors.accent,
             onClick = function()
                 RA.SyncEngine:SetFocusWaypoint(wp)
+            end,
+        }
+    end
+    if isRouteStop and not isPreview and taskMeta and taskMeta.taskKey then
+        items[#items + 1] = {
+            text = "Defer Task (Do Later)",
+            color = T.Colors.textMuted,
+            onClick = function()
+                RA.SyncEngine:DeferRouteTask(taskMeta.taskKey)
+            end,
+        }
+    end
+    if isRouteStop and srcStepIdx and srcStepIdx > 0 then
+        items[#items + 1] = {
+            text = "View RXP Step #" .. tostring(srcStepIdx),
+            color = T.Colors.cyan,
+            onClick = function()
+                RA.SyncEngine:GoToStep(srcStepIdx, true)
+                RA:RequestRefresh("SEG_JUMP", true)
             end,
         }
     end
@@ -177,7 +214,7 @@ local function OpenSegmentMenu(stepObj, seg, segState)
             }
         else
             items[#items + 1] = {
-                text = "Skip Quest: " .. RA.TextFormatter:Truncate(qName, 26),
+                text = (isExtraLog and "Hide Log Quest: " or "Skip Quest: ") .. RA.TextFormatter:Truncate(qName, 26),
                 color = T.Colors.amber,
                 onClick = function()
                     RA.SyncEngine:SkipQuest(seg.questId, "manual")
@@ -206,7 +243,7 @@ local function OpenSegmentMenu(stepObj, seg, segState)
             }
         end
     end
-    if not stepObj.isCatchUp then
+    if not stepObj.isCatchUp and not isRouteStop then
         items[#items + 1] = {
             text = "Skip Entire Step #" .. tostring(stepObj.index),
             color = T.Colors.textMuted,
@@ -215,7 +252,15 @@ local function OpenSegmentMenu(stepObj, seg, segState)
                 RA:RequestRefresh("MANUAL_STEP", true)
             end,
         }
-    else
+    elseif isRouteStop and not isPreview then
+        items[#items + 1] = {
+            text = "Defer Entire Stop",
+            color = T.Colors.textMuted,
+            onClick = function()
+                RA.SyncEngine:DeferRouteStop(stepObj)
+            end,
+        }
+    elseif stepObj.isCatchUp then
         items[#items + 1] = {
             text = "Dismiss Catch-Up Step",
             color = T.Colors.amber,
@@ -228,7 +273,7 @@ local function OpenSegmentMenu(stepObj, seg, segState)
     T:ShowContextMenu(items)
 end
 
-local function RenderSegment(parent, width, yOffset, stepObj, seg, segState, isActiveCard)
+local function RenderSegment(parent, width, yOffset, stepObj, seg, segState, isActiveCard, taskMeta)
     local T = RA.Theme
     local TF = RA.TextFormatter
     local row = AcquireSegRow(parent)
@@ -237,6 +282,8 @@ local function RenderSegment(parent, width, yOffset, stepObj, seg, segState, isA
     row:SetWidth(width - 8)
 
     local isNote = (seg.kind == "NOTE")
+    local isPreview = stepObj.isPreview == true
+    local isExtraLog = taskMeta and taskMeta.isExtraLog == true
     local isDone = segState and segState.done
     local isSkipped = segState and segState.skipped
 
@@ -247,7 +294,7 @@ local function RenderSegment(parent, width, yOffset, stepObj, seg, segState, isA
     local bInfo = T.Badges[badgeKey] or T.Badges.NOTE
 
     -- Checkbox visibility
-    if seg.actionable then
+    if seg.actionable and not isPreview then
         row.checkBox:Show()
         row.checkBox.fill:SetShown(isDone == true)
         if isDone then
@@ -268,10 +315,10 @@ local function RenderSegment(parent, width, yOffset, stepObj, seg, segState, isA
     -- Pill badge
     T:SetFont(row.pill.text, 8)
     row.pill.text:SetText(bInfo.label)
-    if isDone or isSkipped then
+    if isDone or isSkipped or isPreview then
         row.pill:SetBackdropColor(0.14, 0.17, 0.22, 0.55)
         row.pill:SetBackdropBorderColor(0.28, 0.33, 0.40, 0.65)
-        row.pill.text:SetTextColor(0.50, 0.56, 0.64, 0.9)
+        row.pill.text:SetTextColor(0.54, 0.60, 0.68, 0.9)
     else
         row.pill:SetBackdropColor(bInfo.r * 0.28, bInfo.g * 0.28, bInfo.b * 0.28, 0.85)
         row.pill:SetBackdropBorderColor(bInfo.r, bInfo.g, bInfo.b, 0.78)
@@ -286,6 +333,8 @@ local function RenderSegment(parent, width, yOffset, stepObj, seg, segState, isA
         metaStr = segState.manual and "|cff64748bMANUAL|r" or "|cff4ade80DONE|r"
     elseif isSkipped then
         metaStr = "|cff64748bSKIP|r"
+    elseif isPreview then
+        metaStr = "|cff64748b" .. (taskMeta and taskMeta.queueReason or "NEXT") .. "|r"
     elseif segState and segState.missingPrereq then
         metaStr = "|cfffacc15PREREQ!|r"
     elseif segState and segState.lockedLevel then
@@ -293,9 +342,11 @@ local function RenderSegment(parent, width, yOffset, stepObj, seg, segState, isA
     elseif segState and segState.missingFromLog then
         metaStr = "|cff94a3b8NO QUEST|r"
     elseif segState and segState.badge == "READY" then
-        metaStr = "|cff4ade80READY|r"
+        metaStr = isExtraLog and "|cff38bdf8LOG|r |cff4ade80READY|r" or "|cff4ade80READY|r"
     elseif segState and segState.progressText then
-        metaStr = "|cff38bdf8" .. segState.progressText .. "|r"
+        metaStr = (isExtraLog and "|cff64748bLOG|r " or "") .. "|cff38bdf8" .. segState.progressText .. "|r"
+    elseif isExtraLog then
+        metaStr = "|cff38bdf8LOG|r"
     elseif segState and segState.questLevel and (seg.kind == "ACCEPT" or seg.kind == "TURNIN") then
         local hex = TF:FormatDifficultyHex(segState.difficulty)
         metaStr = ("|c%s[%d]|r"):format(hex, segState.questLevel)
@@ -306,11 +357,12 @@ local function RenderSegment(parent, width, yOffset, stepObj, seg, segState, isA
 
     -- Main line text
     local formatted = TF:FormatSegmentText(seg, segState)
-    if isDone or isSkipped then
+    if isDone or isSkipped or isPreview then
         formatted = TF:StripMarkup(formatted)
     end
 
-    local leftOffset = (seg.actionable and (6 + 12 + 5) or 6) + pillW + 6
+    local hasCheck = seg.actionable and not isPreview
+    local leftOffset = (hasCheck and (6 + 12 + 5) or 6) + pillW + 6
     local textWidth = math.max(80, (width - 8) - leftOffset - metaW - 4)
 
     row.text:ClearAllPoints()
@@ -318,7 +370,7 @@ local function RenderSegment(parent, width, yOffset, stepObj, seg, segState, isA
     row.text:SetWidth(textWidth)
     T:SetFont(row.text, isNote and 10 or (isActiveCard and 11 or 10))
 
-    if isDone or isSkipped then
+    if isDone or isSkipped or isPreview then
         row.text:SetTextColor(T.Colors.textDone[1], T.Colors.textDone[2], T.Colors.textDone[3], T.Colors.textDone[4])
     elseif isNote then
         row.text:SetTextColor(T.Colors.textMuted[1], T.Colors.textMuted[2], T.Colors.textMuted[3], 1)
@@ -331,7 +383,7 @@ local function RenderSegment(parent, width, yOffset, stepObj, seg, segState, isA
     local rowH = textH + 7
 
     -- Optional slim progress bar for multi-count objectives / collect / grind XP
-    if not isDone and not isSkipped and segState and segState.req and segState.req > 1 and segState.cur then
+    if not isDone and not isSkipped and not isPreview and segState and segState.req and segState.req > 1 and segState.cur then
         local ratio = RA:Clamp(segState.cur / segState.req, 0, 1)
         row.progBg:ClearAllPoints()
         row.progBg:SetPoint("TOPLEFT", row, "TOPLEFT", leftOffset, -(textH + 5))
@@ -358,14 +410,21 @@ local function RenderSegment(parent, width, yOffset, stepObj, seg, segState, isA
                 0.7, 0.85, 0.95, 0.65, 0.72, 0.80
             )
         end
-        if segState and segState.missingPrereq then
+        if isExtraLog then
+            tip:AddLine("Source: Active Quest Log (outside current guide window)", 0.22, 0.74, 0.97)
+        elseif stepObj.isRouteStop and taskMeta and taskMeta.stepIndex then
+            tip:AddLine("Source: RestedXP Step #" .. tostring(taskMeta.stepIndex), 0.58, 0.65, 0.75)
+        end
+        if isPreview then
+            tip:AddLine("Queued preview — unlocks automatically once earlier batch step completes.", 0.65, 0.72, 0.80, true)
+        elseif segState and segState.missingPrereq then
             tip:AddLine("Missing prerequisite quest! Right-click to inspect or build a Catch-Up route.", 0.98, 0.80, 0.22, true)
         elseif segState and segState.missingFromLog then
             tip:AddLine("This quest is not currently in your quest log.", 0.65, 0.72, 0.80, true)
         elseif segState and segState.lockedLevel then
             tip:AddLine(("Requires player level %d."):format(segState.lockedLevel), 0.97, 0.44, 0.44, true)
         end
-        local wp = seg.waypoint or stepObj.primaryWaypoint
+        local wp = (taskMeta and taskMeta.waypoint) or seg.waypoint or stepObj.primaryWaypoint
         if wp and wp.x and wp.y then
             local zoneName = ""
             if C_Map and C_Map.GetMapInfo then
@@ -375,15 +434,22 @@ local function RenderSegment(parent, width, yOffset, stepObj, seg, segState, isA
             tip:AddLine(string.format("%s(%.1f, %.1f)", zoneName, wp.x, wp.y), 0.31, 0.82, 0.77)
         end
         if seg.actionable then
-            tip:AddLine("Left-click: toggle check  •  Right-click: options", 0.48, 0.55, 0.64)
+            if isPreview or isExtraLog then
+                tip:AddLine("Left-click: focus 3D arrow  •  Right-click: options", 0.48, 0.55, 0.64)
+            else
+                tip:AddLine("Left-click: toggle check  •  Right-click: options", 0.48, 0.55, 0.64)
+            end
         end
     end
 
     row:SetScript("OnClick", function(_, button)
         if button == "RightButton" then
-            OpenSegmentMenu(stepObj, seg, segState)
+            OpenSegmentMenu(stepObj, seg, segState, taskMeta)
         elseif button == "LeftButton" and seg.actionable then
-            if not stepObj.isCatchUp then
+            if isPreview or isExtraLog then
+                local wp = (taskMeta and taskMeta.waypoint) or seg.waypoint or stepObj.primaryWaypoint
+                if wp then RA.SyncEngine:SetFocusWaypoint(wp) end
+            elseif not stepObj.isCatchUp then
                 RA.SyncEngine:ToggleManualSegment(seg.key)
             end
         end
@@ -392,17 +458,31 @@ local function RenderSegment(parent, width, yOffset, stepObj, seg, segState, isA
     return rowH
 end
 
+local function GetRoutePhaseColor(T, phase)
+    if phase == "TURNIN" then return T.Colors.green end
+    if phase == "ACCEPT" then return T.Colors.gold end
+    if phase == "HUB" then return T.Colors.accent end
+    if phase == "OBJECTIVE" then return T.Colors.violet end
+    if phase == "HUB_UTIL" or phase == "TOWN" then return T.Colors.blue end
+    if phase == "QUEUED" then return T.Colors.textDim end
+    return T.Colors.cyan
+end
+
 local function RenderStepCard(parent, width, yOffset, stepObj, stepState, opts)
     local T = RA.Theme
     local cfg = RA.db.profile.general
     local isActive = opts.isActive == true
     local isSticky = opts.isSticky == true
     local isCatchUp = stepObj.isCatchUp == true
+    local isRouteStop = stepObj.isRouteStop == true
+    local isPreview = stepObj.isPreview == true
 
     local card = AcquireCard(parent)
     card:ClearAllPoints()
     card:SetPoint("TOPLEFT", parent, "TOPLEFT", 0, yOffset)
     card:SetWidth(width)
+
+    local phaseCol = isRouteStop and GetRoutePhaseColor(T, stepObj.stopPhase) or nil
 
     if isCatchUp then
         T:ApplyBackdrop(card, { 0.06, 0.16, 0.13, 0.98 }, T.Colors.green)
@@ -410,9 +490,18 @@ local function RenderStepCard(parent, width, yOffset, stepObj, stepState, opts)
     elseif isSticky then
         T:ApplyBackdrop(card, { 0.11, 0.09, 0.17, 0.92 }, { 0.58, 0.36, 0.88, 0.78 })
         card.stripe:SetColorTexture(T.Colors.violet[1], T.Colors.violet[2], T.Colors.violet[3], 1)
+    elseif isPreview then
+        T:ApplyBackdrop(card, { 0.055, 0.070, 0.100, 0.72 }, { 0.18, 0.22, 0.30, 0.55 })
+        card.stripe:SetColorTexture(T.Colors.textDim[1], T.Colors.textDim[2], T.Colors.textDim[3], 0.55)
+    elseif isActive and isRouteStop and phaseCol then
+        T:ApplyBackdrop(card, T.Colors.bgCardActive, { phaseCol[1], phaseCol[2], phaseCol[3], 0.88 })
+        card.stripe:SetColorTexture(phaseCol[1], phaseCol[2], phaseCol[3], 1)
     elseif isActive then
         T:ApplyBackdrop(card, T.Colors.bgCardActive, T.Colors.borderAccent)
         card.stripe:SetColorTexture(T.Colors.accent[1], T.Colors.accent[2], T.Colors.accent[3], 1)
+    elseif isRouteStop and phaseCol then
+        T:ApplyBackdrop(card, T.Colors.bgSubtle, T.Colors.borderSoft)
+        card.stripe:SetColorTexture(phaseCol[1], phaseCol[2], phaseCol[3], 0.72)
     else
         T:ApplyBackdrop(card, T.Colors.bgSubtle, T.Colors.borderSoft)
         local sc = (stepState and stepState.status == "SKIPPED") and T.Colors.textDim or T.Colors.border
@@ -427,6 +516,12 @@ local function RenderStepCard(parent, width, yOffset, stepObj, stepState, opts)
     elseif isSticky then
         card.stepNum:SetText("ONGOING")
         card.stepNum:SetTextColor(T.Colors.violet[1], T.Colors.violet[2], T.Colors.violet[3], 1)
+    elseif isPreview then
+        card.stepNum:SetText("~" .. tostring(stepObj.stopOrder))
+        card.stepNum:SetTextColor(T.Colors.textDim[1], T.Colors.textDim[2], T.Colors.textDim[3], 0.9)
+    elseif isRouteStop then
+        card.stepNum:SetText("#" .. tostring(stepObj.stopOrder))
+        card.stepNum:SetTextColor(phaseCol[1], phaseCol[2], phaseCol[3], isActive and 1 or 0.88)
     else
         card.stepNum:SetText("#" .. tostring(stepObj.index))
         if isActive then
@@ -438,7 +533,9 @@ local function RenderStepCard(parent, width, yOffset, stepObj, stepState, opts)
 
     T:SetFont(card.title, isActive and 11 or 10)
     card.title:SetText(stepObj.title or ("Step " .. tostring(stepObj.index)))
-    if isActive or isCatchUp or isSticky then
+    if isPreview then
+        card.title:SetTextColor(T.Colors.textDim[1], T.Colors.textDim[2], T.Colors.textDim[3], 0.95)
+    elseif isActive or isCatchUp or isSticky then
         card.title:SetTextColor(T.Colors.text[1], T.Colors.text[2], T.Colors.text[3], 1)
     else
         card.title:SetTextColor(T.Colors.textMuted[1], T.Colors.textMuted[2], T.Colors.textMuted[3], 1)
@@ -449,9 +546,20 @@ local function RenderStepCard(parent, width, yOffset, stepObj, stepState, opts)
     if isCatchUp then
         card.tag:SetText("PREREQ")
         card.tag:SetTextColor(T.Colors.green[1], T.Colors.green[2], T.Colors.green[3], 1)
+    elseif isPreview then
+        card.tag:SetText(stepObj.stopLabel or "QUEUED")
+        card.tag:SetTextColor(T.Colors.textDim[1], T.Colors.textDim[2], T.Colors.textDim[3], 0.9)
     elseif stepObj.isLoop and isActive then
         card.tag:SetText("LOOP")
         card.tag:SetTextColor(T.Colors.violet[1], T.Colors.violet[2], T.Colors.violet[3], 1)
+    elseif isRouteStop then
+        if stepObj.distYards then
+            card.tag:SetText(RA.TextFormatter:FormatDistance(stepObj.distYards))
+            card.tag:SetTextColor(phaseCol[1], phaseCol[2], phaseCol[3], isActive and 0.98 or 0.78)
+        else
+            card.tag:SetText(stepObj.stopLabel or "")
+            card.tag:SetTextColor(phaseCol[1], phaseCol[2], phaseCol[3], 0.85)
+        end
     elseif stepState and stepState.status == "DONE" then
         card.tag:SetText("DONE")
         card.tag:SetTextColor(T.Colors.green[1], T.Colors.green[2], T.Colors.green[3], 1)
@@ -465,8 +573,75 @@ local function RenderStepCard(parent, width, yOffset, stepObj, stepState, opts)
         card.tag:SetText("")
     end
 
-    -- Click card header to jump to upcoming step
+    if isRouteStop then
+        card._tooltipFn = function(tip)
+            tip:AddDoubleLine(
+                (isPreview and "Queued Stop ~" or "Route Stop #") .. tostring(stepObj.stopOrder),
+                stepObj.stopLabel or "",
+                phaseCol[1], phaseCol[2], phaseCol[3], 0.65, 0.72, 0.80
+            )
+            tip:AddLine(stepObj.title or "", 0.94, 0.96, 1.0, true)
+            if stepObj.sourceStepIndices and #stepObj.sourceStepIndices > 0 then
+                local nums = {}
+                for k = 1, math.min(6, #stepObj.sourceStepIndices) do
+                    nums[k] = "#" .. tostring(stepObj.sourceStepIndices[k])
+                end
+                tip:AddLine("From RXP steps: " .. table.concat(nums, ", "), 0.60, 0.68, 0.78)
+            end
+            if stepObj.hasExtraLog then
+                tip:AddLine("Includes quest(s) from your active Quest Log.", 0.22, 0.74, 0.97)
+            end
+            if stepObj.distYards then
+                tip:AddLine("Distance from you: " .. RA.TextFormatter:FormatDistance(stepObj.distYards), 0.31, 0.82, 0.77)
+            end
+            tip:AddLine("Left-click: focus 3D arrow  •  Right-click: options", 0.48, 0.55, 0.64)
+        end
+    end
+
+    -- Click card header
     card:SetScript("OnClick", function(_, button)
+        if isRouteStop then
+            if button == "LeftButton" and stepObj.primaryWaypoint then
+                RA.SyncEngine:SetFocusWaypoint(stepObj.primaryWaypoint)
+            elseif button == "RightButton" then
+                local items = {
+                    { text = (isPreview and "Queued Stop ~" or "Stop #") .. tostring(stepObj.stopOrder) .. " — " .. (stepObj.stopLabel or ""), isHeader = true },
+                }
+                if stepObj.primaryWaypoint then
+                    items[#items + 1] = {
+                        text = "Focus 3D Arrow Here",
+                        color = T.Colors.accent,
+                        onClick = function() RA.SyncEngine:SetFocusWaypoint(stepObj.primaryWaypoint) end,
+                    }
+                end
+                if not isPreview then
+                    items[#items + 1] = {
+                        text = "Defer Stop (Do Later)",
+                        color = T.Colors.amber,
+                        onClick = function() RA.SyncEngine:DeferRouteStop(stepObj) end,
+                    }
+                end
+                if stepObj.sourceStepIndices and stepObj.sourceStepIndices[1] and stepObj.sourceStepIndices[1] > 0 then
+                    local firstIdx = stepObj.sourceStepIndices[1]
+                    items[#items + 1] = {
+                        text = "Browse RXP Step #" .. tostring(firstIdx),
+                        color = T.Colors.cyan,
+                        onClick = function()
+                            RA.SyncEngine:GoToStep(firstIdx, true)
+                            RA:RequestRefresh("CARD_JUMP", true)
+                        end,
+                    }
+                end
+                items[#items + 1] = {
+                    text = "Switch to Sequential Order",
+                    color = T.Colors.textMuted,
+                    onClick = function() RA.SyncEngine:SetRouteMode("sequential") end,
+                }
+                T:ShowContextMenu(items)
+            end
+            return
+        end
+
         if not isActive and not isCatchUp and not isSticky and button == "LeftButton" then
             RA.SyncEngine:GoToStep(stepObj.index, true)
             RA:RequestRefresh("CARD_CLICK", true)
@@ -491,10 +666,10 @@ local function RenderStepCard(parent, width, yOffset, stepObj, stepState, opts)
         end
     end)
 
-    -- Upcoming compact mode shows concise first 2 active lines; active card shows all visible lines
+    -- Active card shows all lines; batched upcoming route stops show up to 4 lines so multi-quest hubs stay readable
     local innerY = -27
     local shownRows = 0
-    local maxRows = isActive and 40 or (isSticky and 3 or 2)
+    local maxRows = isActive and 40 or (isPreview and 2 or (isRouteStop and 4 or (isSticky and 3 or 2)))
 
     if isCatchUp and stepObj.catchUpForName then
         card.divider:Show()
@@ -504,13 +679,14 @@ local function RenderStepCard(parent, width, yOffset, stepObj, stepState, opts)
             text = "Unlocks |cfffacc15" .. stepObj.catchUpForName .. "|r in your main guide.",
             actionable = false,
         }
-        innerY = innerY - RenderSegment(card, width, innerY, stepObj, hintSeg, nil, false)
+        innerY = innerY - RenderSegment(card, width, innerY, stepObj, hintSeg, nil, false, nil)
     end
 
     for i = 1, #stepObj.segments do
         if shownRows >= maxRows then break end
         local seg = stepObj.segments[i]
         local ss = stepState and stepState.segStates and stepState.segStates[i]
+        local tMeta = stepObj.taskMeta and stepObj.taskMeta[i] or nil
         local isDoneOrSkip = ss and (ss.done or ss.skipped)
 
         local visible = true
@@ -526,10 +702,21 @@ local function RenderStepCard(parent, width, yOffset, stepObj, stepState, opts)
         end
 
         if visible then
-            local h = RenderSegment(card, width, innerY, stepObj, seg, ss, isActive)
+            local h = RenderSegment(card, width, innerY, stepObj, seg, ss, isActive, tMeta)
             innerY = innerY - h - 1
             shownRows = shownRows + 1
         end
+    end
+
+    if isRouteStop and not isActive and #stepObj.segments > shownRows then
+        local rem = #stepObj.segments - shownRows
+        local moreSeg = {
+            key = (stepObj.stopKey or "stop") .. ":more",
+            kind = "NOTE",
+            text = string.format("+%d more %s at this stop", rem, RA.TextFormatter:Plural(rem, "task", "tasks")),
+            actionable = false,
+        }
+        innerY = innerY - RenderSegment(card, width, innerY, stepObj, moreSeg, nil, false, nil)
     end
 
     if shownRows == 0 then
@@ -560,35 +747,82 @@ function SL:Render(scrollChild, width, minimized)
         return 40
     end
 
-    -- 1. Sticky / Ongoing steps strip (when not minimized)
-    if not minimized then
-        local stickies = RA.SyncEngine:GetStickySteps()
-        for i = 1, #stickies do
-            local h = RenderStepCard(scrollChild, width, y, stickies[i].step, stickies[i].state, { isSticky = true })
-            y = y - h - gap
+    local smartActive = RA.SyncEngine:IsSmartRouteActive()
+    local routedKeys = nil
+    if smartActive then
+        routedKeys = {}
+        local stops = RA.SyncEngine:GetRouteStops()
+        for i = 1, #stops do
+            for j = 1, #stops[i].segments do
+                local sk = stops[i].segments[j].key
+                if sk then routedKeys[sk] = true end
+            end
         end
     end
 
-    -- 2. Primary active step (or active catch-up step)
+    -- 1. Sticky / Ongoing steps strip (skip those already folded into the active Smart Batch route)
+    if not minimized then
+        local stickies = RA.SyncEngine:GetStickySteps()
+        for i = 1, #stickies do
+            local stObj = stickies[i].step
+            local stState = stickies[i].state
+            local alreadyRouted = false
+            if routedKeys then
+                alreadyRouted = true
+                for j = 1, #stObj.segments do
+                    local seg = stObj.segments[j]
+                    local ss = stState and stState.segStates and stState.segStates[j]
+                    if seg.actionable and (not ss or (not ss.done and not ss.skipped)) and not routedKeys[seg.key] then
+                        alreadyRouted = false
+                        break
+                    end
+                end
+            end
+            if not alreadyRouted then
+                local h = RenderStepCard(scrollChild, width, y, stObj, stState, { isSticky = true })
+                y = y - h - gap
+            end
+        end
+    end
+
+    -- 2. Primary active step (or Stop #1 in Smart Batch mode, or active catch-up step)
     local activeH = RenderStepCard(scrollChild, width, y, curStep, curState, { isActive = true })
     y = y - activeH - gap
 
     -- 3. Upcoming peek cards (when not minimized)
     if not minimized then
         local maxUpcoming = cfg.showUpcomingCount or 4
-        local curIdx = RA.SyncEngine:GetCurrentStepIndex()
-        local startIdx = isCatchUp and curIdx or (curIdx + 1)
-        local shown = 0
-        for sIdx = startIdx, #guide.steps do
-            if shown >= maxUpcoming then break end
-            local st = guide.steps[sIdx]
-            local ss = RA.SyncEngine:GetStepState(sIdx)
-            local isSkipped = ss and (ss.status == "SKIPPED" or ss.status == "DONE")
-            if not isSkipped or cfg.showSkippedSteps then
-                if not st.hidewindow then
-                    local h = RenderStepCard(scrollChild, width, y, st, ss, { isActive = false })
-                    y = y - h - 5
-                    shown = shown + 1
+        if smartActive then
+            local stops = RA.SyncEngine:GetRouteStops()
+            local shown = 0
+            for i = 2, #stops do
+                if shown >= maxUpcoming then break end
+                local h = RenderStepCard(scrollChild, width, y, stops[i], stops[i]._state, { isActive = false })
+                y = y - h - 5
+                shown = shown + 1
+            end
+            local queued = RA.SyncEngine:GetQueuedStops()
+            for i = 1, #queued do
+                if shown >= maxUpcoming then break end
+                local h = RenderStepCard(scrollChild, width, y, queued[i], queued[i]._state, { isActive = false })
+                y = y - h - 5
+                shown = shown + 1
+            end
+        else
+            local curIdx = RA.SyncEngine:GetCurrentStepIndex()
+            local startIdx = isCatchUp and curIdx or (curIdx + 1)
+            local shown = 0
+            for sIdx = startIdx, #guide.steps do
+                if shown >= maxUpcoming then break end
+                local st = guide.steps[sIdx]
+                local ss = RA.SyncEngine:GetStepState(sIdx)
+                local isSkipped = ss and (ss.status == "SKIPPED" or ss.status == "DONE")
+                if not isSkipped or cfg.showSkippedSteps then
+                    if not st.hidewindow then
+                        local h = RenderStepCard(scrollChild, width, y, st, ss, { isActive = false })
+                        y = y - h - 5
+                        shown = shown + 1
+                    end
                 end
             end
         end

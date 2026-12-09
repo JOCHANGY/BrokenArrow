@@ -260,6 +260,44 @@ function MW:Initialize()
     resumeBtn:Hide()
     f.resumeBtn = resumeBtn
 
+    local routeBtn = T:CreateButton(subBar, "BATCH", 52, 16, {
+        fontSize = 8,
+        bg = { 0.09, 0.28, 0.27, 0.95 },
+        border = T.Colors.borderAccent,
+        textColor = T.Colors.accent,
+        tooltipAnchor = "ANCHOR_TOPLEFT",
+        tooltip = function(tip)
+            local mode = RA.SyncEngine:GetRouteMode()
+            if mode == "smart" then
+                tip:AddLine("Smart Batch Routing (Active)", 0.31, 0.82, 0.77)
+                tip:AddLine("Batches nearby hub quest pickups and routes active quests & turn-ins in the shortest loop.", 0.82, 0.87, 0.93, true)
+                local sum = RA.SyncEngine:GetRouteSummary()
+                if sum and #sum.stops > 0 then
+                    tip:AddLine(string.format("Active: %d stops  •  %d pickup / %d obj / %d turn-in",
+                        #sum.stops, sum.readyAccepts or 0, sum.activeObjectives or 0, sum.readyTurnIns or 0), 0.65, 0.72, 0.80)
+                    if sum.extraLogCount and sum.extraLogCount > 0 then
+                        tip:AddLine(string.format("Includes %d extra quest(s) from your Quest Log.", sum.extraLogCount), 0.22, 0.74, 0.97)
+                    end
+                    if sum.totalDistance and sum.totalDistance > 0 then
+                        tip:AddLine("Loop distance: ~" .. RA.TextFormatter:FormatDistance(sum.totalDistance), 0.29, 0.87, 0.50)
+                    end
+                end
+                tip:AddLine("Guide frontier: RXP Step #" .. tostring(RA.SyncEngine:GetCurrentStepIndex()), 0.52, 0.60, 0.70)
+                tip:AddLine("Click to switch to Sequential RXP order (/ra route)", 0.96, 0.88, 0.37)
+            else
+                tip:AddLine("Sequential Guide Order", 0.96, 0.88, 0.37)
+                tip:AddLine("Follows RestedXP guide steps strictly one by one.", 0.82, 0.87, 0.93, true)
+                tip:AddLine("Click to enable Smart Batch multi-quest routing (/ra route)", 0.31, 0.82, 0.77)
+            end
+        end,
+        onClick = function()
+            RA.SyncEngine:ToggleRouteMode()
+        end,
+    })
+    routeBtn:SetPoint("RIGHT", 0, 0)
+    routeBtn:Hide()
+    f.routeBtn = routeBtn
+
     local subRight = subBar:CreateFontString(nil, "OVERLAY")
     T:SetFont(subRight, 9)
     subRight:SetPoint("RIGHT", 0, 0)
@@ -567,6 +605,8 @@ function MW:Refresh()
         f.titleFS:SetText("RestedArrow — Pick a Guide")
         f.subLeft:SetText(("%d RXP guides indexed"):format(RA.RXPAdapter:GetGuideCount()))
         f.subRight:SetText(RA.QuestDBBridge:IsAvailable() and "QuestieDB OK" or "")
+        f.subRight:Show()
+        f.routeBtn:Hide()
         f.resumeBtn:Hide()
         f.progFill:SetWidth(1)
         f.emptyBox:Show()
@@ -584,21 +624,44 @@ function MW:Refresh()
     local curIdx = RA.SyncEngine:GetCurrentStepIndex()
     local lvlStr = (guide.minLevel and guide.maxLevel) and ("  •  Lv " .. guide.minLevel .. "-" .. guide.maxLevel) or ""
     T:SetFont(f.subLeft, 9)
-    f.subLeft:SetText(string.format("Step %d/%d  •  %d%%%s", curIdx, total, pct, lvlStr))
+    if RA.SyncEngine:IsSmartRouteActive() then
+        local sum = RA.SyncEngine:GetRouteSummary()
+        local nStops = sum and #sum.stops or 0
+        local nQ = sum and sum.totalQuests or 0
+        if nQ > 0 then
+            f.subLeft:SetText(string.format("%d %s (%d %s)  •  %d%%%s",
+                nStops, RA.TextFormatter:Plural(nStops, "stop", "stops"),
+                nQ, RA.TextFormatter:Plural(nQ, "quest", "quests"),
+                pct, lvlStr))
+        else
+            f.subLeft:SetText(string.format("Step %d/%d  •  %d%%%s", curIdx, total, pct, lvlStr))
+        end
+    else
+        f.subLeft:SetText(string.format("Step %d/%d  •  %d%%%s", curIdx, total, pct, lvlStr))
+    end
 
     local trackW = math.max(1, (f:GetWidth() or 348) - 2)
     f.progFill:SetWidth(math.max(1, trackW * (pct / 100)))
 
     if RA.SyncEngine:IsBrowsing() then
         f.resumeBtn:Show()
+        f.routeBtn:Hide()
         f.subRight:Hide()
     else
         f.resumeBtn:Hide()
-        local modeLabel = RA.db.profile.sync.mode == "aggressive" and "AUTO"
-            or (RA.db.profile.sync.mode == "advisory" and "ADVISORY" or "SYNCED")
-        T:SetFont(f.subRight, 9)
-        f.subRight:SetText(modeLabel)
-        f.subRight:Show()
+        f.subRight:Hide()
+        if RA.SyncEngine:GetRouteMode() == "smart" then
+            f.routeBtn:SetLabel("BATCH")
+            f.routeBtn:SetWidth(48)
+            f.routeBtn.label:SetTextColor(T.Colors.accent[1], T.Colors.accent[2], T.Colors.accent[3], 1)
+            f.routeBtn:SetColors({ 0.09, 0.28, 0.27, 0.95 }, T.Colors.borderAccent, { 0.14, 0.39, 0.37, 1.0 })
+        else
+            f.routeBtn:SetLabel("LINEAR")
+            f.routeBtn:SetWidth(52)
+            f.routeBtn.label:SetTextColor(T.Colors.textMuted[1], T.Colors.textMuted[2], T.Colors.textMuted[3], 1)
+            f.routeBtn:SetColors(T.Colors.bgButton, T.Colors.borderSoft, T.Colors.bgHover)
+        end
+        f.routeBtn:Show()
     end
 
     self:RefreshAlertStrip()

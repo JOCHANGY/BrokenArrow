@@ -11,6 +11,7 @@ local tabPanes = {}
 
 local TABS = {
     { id = "general",    label = "General" },
+    { id = "routing",    label = "Smart Route" },
     { id = "sync",       label = "Smart Sync" },
     { id = "arrow",      label = "3D Arrow" },
     { id = "map",        label = "Map Overlay" },
@@ -86,11 +87,120 @@ local function BuildGeneralPane(pane)
     slFont:SetWidth(195)
     y = y - 48
 
-    local slUp = T:CreateSlider(pane, "Upcoming Steps Preview", 0, 10, 1, g.showUpcomingCount,
+    local slUp = T:CreateSlider(pane, "Upcoming Steps Preview", 0, 15, 1, g.showUpcomingCount,
         function(v) return tostring(math.floor(v + 0.5)) end,
         function(v) g.showUpcomingCount = math.floor(v + 0.5); RA:RequestRefresh("SETTINGS", true) end)
     slUp:SetPoint("TOPLEFT", 4, y)
     slUp:SetWidth(195)
+end
+
+local function BuildRoutingPane(pane)
+    local T = RA.Theme
+    local r = RA.db.profile.routing
+    local y = SectionHeader(pane, "Multi-Quest Routing Mode", -4)
+
+    local modes = {
+        {
+            id = "smart",
+            label = "Smart Batch (Rec.)",
+            desc = "Sweep all available hub pickups & ready turn-ins first, cluster overlapping objectives, and route quests in the shortest 2-opt loop back toward turn-ins.",
+        },
+        {
+            id = "sequential",
+            label = "Sequential (RXP)",
+            desc = "Follow the active RestedXP guide strictly step-by-step in its original linear order.",
+        },
+    }
+
+    local modeDesc = pane:CreateFontString(nil, "OVERLAY")
+    T:SetFont(modeDesc, 9)
+    modeDesc:SetPoint("TOPLEFT", 4, y - 28)
+    modeDesc:SetPoint("TOPRIGHT", -4, y - 28)
+    modeDesc:SetJustifyH("LEFT")
+    modeDesc:SetWordWrap(true)
+    modeDesc:SetTextColor(T.Colors.textMuted[1], T.Colors.textMuted[2], T.Colors.textMuted[3], 1)
+
+    local mBtns = {}
+    local function UpdateModes()
+        for _, m in ipairs(modes) do
+            local b = mBtns[m.id]
+            if r.mode == m.id then
+                b:SetColors({ 0.14, 0.44, 0.42, 1 }, T.Colors.accent, { 0.18, 0.54, 0.51, 1 })
+                modeDesc:SetText(m.desc)
+            else
+                b:SetColors(T.Colors.bgButton, T.Colors.borderSoft, T.Colors.bgHover)
+            end
+        end
+    end
+
+    local bx = 4
+    for _, m in ipairs(modes) do
+        local b = T:CreateButton(pane, m.label, 196, 24, {
+            fontSize = 10,
+            onClick = function()
+                RA.SyncEngine:SetRouteMode(m.id)
+                UpdateModes()
+            end,
+        })
+        b:SetPoint("TOPLEFT", bx, y)
+        mBtns[m.id] = b
+        bx = bx + 206
+    end
+    UpdateModes()
+    pane._updateModes = UpdateModes
+
+    y = SectionHeader(pane, "Batching & Quest Log", y - 62)
+    local function AddCB(text, key)
+        local c = T:CreateCheckbox(pane, text, r[key], function(v)
+            r[key] = v
+            RA:RequestRefresh("SETTINGS", true)
+        end)
+        c:SetPoint("TOPLEFT", 4, y)
+        y = y - 24
+    end
+
+    AddCB("Also route extra quests in my Quest Log (same zone)", "includeExtraLogQuests")
+    AddCB("Include nearby Flight Path & Hearthstone bind in hub sweeps", "includeHubUtilities")
+    AddCB("Show dimmed preview stops unlocked after current batch", "showQueuedPreview")
+
+    y = y - 8
+    local slLook = T:CreateSlider(pane, "Guide Lookahead Window", 6, 60, 2, r.lookaheadSteps,
+        function(v) return string.format("%d steps", math.floor(v + 0.5)) end,
+        function(v) r.lookaheadSteps = math.floor(v + 0.5); RA:RequestRefresh("SETTINGS", true) end)
+    slLook:SetPoint("TOPLEFT", 4, y)
+    slLook:SetWidth(195)
+
+    local slHub = T:CreateSlider(pane, "Hub Pickup Sweep Radius", 80, 400, 20, r.hubSweepRadius,
+        function(v) return string.format("%d yd", math.floor(v + 0.5)) end,
+        function(v) r.hubSweepRadius = math.floor(v + 0.5); RA:RequestRefresh("SETTINGS", true) end)
+    slHub:SetPoint("LEFT", slLook, "RIGHT", 20, 0)
+    slHub:SetWidth(195)
+    y = y - 46
+
+    local slMaxR = T:CreateSlider(pane, "Max Zone Batch Radius", 600, 4500, 100, r.maxBatchRadius,
+        function(v) return string.format("%d yd", math.floor(v + 0.5)) end,
+        function(v) r.maxBatchRadius = math.floor(v + 0.5); RA:RequestRefresh("SETTINGS", true) end)
+    slMaxR:SetPoint("TOPLEFT", 4, y)
+    slMaxR:SetWidth(195)
+
+    local slObjC = T:CreateSlider(pane, "Objective Cluster Radius", 40, 200, 10, r.objectiveClusterRadius,
+        function(v) return string.format("%d yd", math.floor(v + 0.5)) end,
+        function(v) r.objectiveClusterRadius = math.floor(v + 0.5); RA:RequestRefresh("SETTINGS", true) end)
+    slObjC:SetPoint("LEFT", slMaxR, "RIGHT", 20, 0)
+    slObjC:SetWidth(195)
+    y = y - 46
+
+    local slHyst = T:CreateSlider(pane, "Arrow Switch Hysteresis", 0, 150, 5, r.hysteresisYards,
+        function(v) return v <= 0 and "Off" or string.format("%d yd", math.floor(v + 0.5)) end,
+        function(v) r.hysteresisYards = math.floor(v + 0.5) end)
+    slHyst:SetPoint("TOPLEFT", 4, y)
+    slHyst:SetWidth(195)
+
+    local slHubC = T:CreateSlider(pane, "Hub NPC Cluster Radius", 25, 140, 5, r.clusterRadius,
+        function(v) return string.format("%d yd", math.floor(v + 0.5)) end,
+        function(v) r.clusterRadius = math.floor(v + 0.5); RA:RequestRefresh("SETTINGS", true) end)
+    slHubC:SetPoint("LEFT", slHyst, "RIGHT", 20, 0)
+    slHubC:SetWidth(195)
 end
 
 local function BuildSyncPane(pane)
@@ -383,6 +493,9 @@ local function SelectTab(tabId)
         pane:SetShown(id == tabId)
     end
     if tabId == "rxp" then S:UpdateDiagnostics() end
+    if tabId == "routing" and tabPanes["routing"] and tabPanes["routing"]._updateModes then
+        tabPanes["routing"]._updateModes()
+    end
 end
 
 local function EnsureFrame()
@@ -448,6 +561,7 @@ local function EnsureFrame()
 
     local builders = {
         general = BuildGeneralPane,
+        routing = BuildRoutingPane,
         sync = BuildSyncPane,
         arrow = BuildArrowPane,
         map = BuildMapPane,

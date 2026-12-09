@@ -45,6 +45,19 @@ local PROFILE_DEFAULTS = {
         promptMissingPrereqs = true,
         arrivalRadiusDefault = 14,
     },
+    routing = {
+        mode = "smart",               -- "smart" | "sequential"
+        lookaheadSteps = 28,
+        hubSweepRadius = 220,
+        maxBatchRadius = 2200,
+        clusterRadius = 55,
+        objectiveClusterRadius = 100,
+        includeExtraLogQuests = true,
+        includeHubUtilities = true,
+        showQueuedPreview = true,
+        hysteresisYards = 65,
+        rerouteMoveDistance = 60,
+    },
     arrow = {
         enabled = true,
         locked = false,
