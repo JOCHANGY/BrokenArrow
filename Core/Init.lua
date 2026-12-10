@@ -446,17 +446,26 @@ local function FinishBootstrap()
                 or (_G.IsAddOnLoaded and _G.IsAddOnLoaded(name))
                 or false
         end
+        local function RefreshHBD()
+            if (not RA.HBD or RA.HBD.isBuiltin) and LibStub then
+                local ext = LibStub("HereBeDragons-2.0", true)
+                if ext then
+                    RA.HBD = ext
+                    return true
+                end
+            end
+            if not RA.HBD and RA.WorldMapMath then
+                RA.HBD = RA.WorldMapMath
+            end
+            return false
+        end
         local wantQDB = IsAddonPresent("Questie") or IsAddonPresent("QuestieDB")
         local wantHBD = wantQDB or IsAddonPresent("TomTom")
         local standaloneAttempts = 0
         local prevHadQDB = false
         local function CheckLateStandaloneDeps()
             standaloneAttempts = standaloneAttempts + 1
-            local gotHBD = false
-            if not RA.HBD and LibStub then
-                RA.HBD = LibStub("HereBeDragons-2.0", true)
-                gotHBD = RA.HBD ~= nil
-            end
+            local gotHBD = RefreshHBD()
             local hasQDB = (RA.QuestDBBridge and RA.QuestDBBridge:IsAvailable()) == true
             local gotQDB = hasQDB and not prevHadQDB
             prevHadQDB = hasQDB
@@ -466,21 +475,21 @@ local function FinishBootstrap()
             elseif gotHBD or gotQDB then
                 RA:RequestRefresh("LATE_STANDALONE_DEPS", true)
             end
-            local stillWaiting = (wantHBD and not RA.HBD) or (wantQDB and not hasQDB)
+            local hasExtHBD = RA.HBD ~= nil and not RA.HBD.isBuiltin
+            local stillWaiting = (wantHBD and not hasExtHBD) or (wantQDB and not hasQDB)
             if stillWaiting and standaloneAttempts < 10 then
                 C_Timer.After(0.5, CheckLateStandaloneDeps)
             end
         end
         C_Timer.After(0.10, function()
-            if not RA.HBD and LibStub then
-                RA.HBD = LibStub("HereBeDragons-2.0", true)
-            end
+            RefreshHBD()
             prevHadQDB = (RA.QuestDBBridge and RA.QuestDBBridge:IsAvailable()) == true
             if RA.SyncEngine then
                 RA.SyncEngine:OnGuidesAvailable()
             end
             RA:RequestRefresh("BOOT_STANDALONE", true)
-            local stillWaiting = (wantHBD and not RA.HBD) or (wantQDB and not prevHadQDB)
+            local hasExtHBD = RA.HBD ~= nil and not RA.HBD.isBuiltin
+            local stillWaiting = (wantHBD and not hasExtHBD) or (wantQDB and not prevHadQDB)
             if stillWaiting then
                 C_Timer.After(0.5, CheckLateStandaloneDeps)
             end
@@ -575,8 +584,12 @@ eventFrame:SetScript("OnEvent", function(_, event, arg1, arg2, arg3)
     if event == "PLAYER_LOGIN" then
         if initialized then return end
         initialized = true
-        if not RA.HBD and LibStub then
-            RA.HBD = LibStub("HereBeDragons-2.0", true)
+        if (not RA.HBD or RA.HBD.isBuiltin) and LibStub then
+            local extHBD = LibStub("HereBeDragons-2.0", true)
+            if extHBD then RA.HBD = extHBD end
+        end
+        if not RA.HBD and RA.WorldMapMath then
+            RA.HBD = RA.WorldMapMath
         end
         if RA.SavedVars then
             RA.SavedVars:Initialize()

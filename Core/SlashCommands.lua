@@ -181,8 +181,9 @@ local function HandleCommand(msg)
             local nStops = rSum and rSum.stops and #rSum.stops or 0
             local nQ = rSum and rSum.totalQuests or 0
             local idxNote = (rSum and rSum.indexing) and " | Indexing QuestieDB..." or ""
+            local hbdTxt = RA.HBD and (RA.HBD.isBuiltin and "Built-in" or "OK") or "C_Map fallback"
             RA:Print(("Active: %s (%d stops, %d quests, %d%% progress%s) | HBD: %s"):format(
-                g.name, nStops, nQ, pct, idxNote, RA.HBD and "OK" or "C_Map fallback"
+                g.name, nStops, nQ, pct, idxNote, hbdTxt
             ))
         elseif g then
             local audit = RA.SyncEngine:GetActiveAudit()

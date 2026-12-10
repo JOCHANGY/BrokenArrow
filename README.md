@@ -5,20 +5,21 @@
 **Standalone multi-quest batch router, smart-syncing minimalist leveling UI, 3D navigation arrow, and dashed World Map & Minimap overlays for World of Warcraft: Forever — works standalone with QuestieDB / Quest Log or with installed RestedXP guides.**
 
 ![WoW Interface](https://img.shields.io/badge/WoW_Forever-16001_%7C_11509-4fd1c5?style=flat-square)
-![Version](https://img.shields.io/badge/version-1.1.0-f6e05e?style=flat-square)
-![Dependencies](https://img.shields.io/badge/dependencies-zero_required-4ade80?style=flat-square)
+![Version](https://img.shields.io/badge/version-1.2.0-f6e05e?style=flat-square)
+![Dependencies](https://img.shields.io/badge/dependencies-none_(self--contained)-4ade80?style=flat-square)
 ![Optional](https://img.shields.io/badge/optional-QuestieDB_%7C_RXPGuides-60a5fa?style=flat-square)
+![License](https://img.shields.io/badge/license-GPLv3-38bdf8?style=flat-square)
 ![Language](https://img.shields.io/badge/Lua-5.1-a855f7?style=flat-square)
 
-[Features](#features) • [Guide Sources & Modes](#guide-sources--modes) • [Installation](#installation) • [Commands & Controls](#commands--controls) • [Architecture](#architecture) • [Troubleshooting](#troubleshooting)
+[Dependencies & Optimal Setup](#dependencies--optimal-setup) • [Features](#features) • [Guide Sources & Modes](#guide-sources--modes) • [Installation](#installation) • [Commands & Controls](#commands--controls) • [Architecture](#architecture) • [Troubleshooting](#troubleshooting)
 
 </div>
 
 ---
 
 > [!IMPORTANT]
-> **Zero required dependencies — and no proprietary guide data included.**  
-> `RXPGuides` is completely **optional** (`## OptionalDeps`). Without `RXPGuides`, RestedArrow boots immediately in standalone mode using the **Dynamic Zone Auto-Router** (via `QuestieDB` / `Questie`) or the zero-dependency **Quest Log Router** (`C_QuestLog` fallback). When `RXPGuides` *is* installed, RestedArrow reads only the free and imported guides already authorized and loaded in Lua memory (`_G.RXP`), and hides RestedXP's native UI non-destructively (toggleable anytime via `/ra rxp`).
+> **Self-contained out of the box — zero other addons required on WoW Forever (and no proprietary guide data included).**  
+> Starting in **v1.2.0**, RestedArrow bundles a private, stripped baked quest coordinate database snapshot (derived from **QuestieDB v1.1.12** for WoW Forever, under GPLv3) plus a built-in cross-zone coordinate bridge (`Core/WorldMapMath.lua`). Install **only RestedArrow** and you get full **Dynamic Zone Auto-Routing (`ZONE`)**, **Quest Log routing (`LOG`)**, cross-zone **3D navigation arrows**, and **World Map / Minimap overlays** immediately. If you already have standalone **`QuestieDB`**, **`Questie`**, or **`HereBeDragons-2.0`** installed, RestedArrow skips initializing its embedded copy and uses the external addon automatically. When optional **`RXPGuides`** is installed, RestedArrow reads only the free and imported guides already loaded in Lua memory (`_G.RXP`), and hides RestedXP's native UI non-destructively (toggleable anytime via `/ra rxp`).
 
 > [!NOTE]
 > This repository is named **BrokenArrow**, while the addon manifest and namespace are **RestedArrow** (`RestedArrow.toc`). When installing into WoW, the folder inside `Interface/AddOns/` **must be named `RestedArrow`**.
@@ -45,8 +46,8 @@ Linear leveling routes often force one quest at a time or stall when you enter m
   - Automatically switches routes as you travel into a new zone (`Auto: <Zone Name>`), filtering by your **faction, race, class, player level**, live **prerequisites** (`preQuestSingle`, `preQuestGroup`, `parentQuest`, `availableStartingWith`), **obsolete breadcrumbs/exclusives**, **repeatables**, **item-started drops** (only shown if you hold the starter item), and configurable toggles for **gray quests**, **profession quests**, **dungeon quests**, **seasonal/event quests**, and **max levels above player** (default `+3`).
   - Merges available zone pickups seamlessly with your active **Quest Log** objectives and ready turn-ins, tracks zone completion `%` in the progress bar, and gracefully falls back to Quest Log routing if `QuestieDB` is not installed.
 - **Quest Log Only Router (`/ra questlog`):**
-  - Zero-dependency mode that routes **only** the quests currently in your quest log in shortest-path order using `QuestieDB` objective/finisher spawns (with `C_QuestLog.GetNextWaypoint` fallback when `QuestieDB` is absent).
-  - Unresolvable quests without coordinates still display at the end with live progress bars so nothing in your log is hidden.
+  - Routes **only** the quests currently in your quest log in shortest-path order using the built-in Forever database (or your external `QuestieDB` / `Questie` install when present, with `C_QuestLog.GetNextWaypoint` fallback).
+  - Any quest without database coordinates (such as brand-new custom quests not yet in the bundled snapshot) still displays with live progress bars (`MANUAL STEP` on the arrow).
 - **Instant Standalone Boot:** Skips the RestedXP load-polling timer when `RXPGuides` is absent so the window, arrow, and map overlays initialize immediately on login.
 
 ### Smart Batch Multi-Quest Routing
@@ -107,14 +108,30 @@ Automatic rules (**orphan travel**, **satisfied `.xp` grinds**, **`#maxlevel`**,
 
 ---
 
-## Requirements (All Optional)
+## Dependencies & Optimal Setup
+
+RestedArrow is **self-contained on WoW Forever (`16001`)**—it has **no required dependencies** and ships both a private trimmed baked snapshot of `QuestieDB` v1.1.12 (`Libs/QuestieDB/`, loaded lazily via TOC metadata only when standalone `QuestieDB` is absent) and a built-in cross-zone coordinate bridge (`Core/WorldMapMath.lua`).
+
+### Setup Tiers at a Glance
+
+| Setup | Recommended For | Zone Pickup Discovery | 3D Arrow & Map Pins | Cross-Zone Arrows | Curated Leveling Guides |
+| :--- | :--- | :---: | :---: | :---: | :---: |
+| **RestedArrow alone** *(zero other addons)* | **Ready out of the box (Standalone)** — full `ZONE` / `LOG` routing with a single folder | Yes *(built-in Forever v1.1.12 DB)* | Yes | Yes *(built-in `WorldMapMath`)* | No *(dynamic zone loops)* |
+| **RestedArrow + `QuestieDB`** *(optional)* | **Always-fresh database** — skips the bundled copy so you inherit live `QuestieDB` patch updates automatically | Yes *(live external `QuestieDB`)* | Yes | Yes *(built-in `WorldMapMath`)* | No *(dynamic zone loops)* |
+| **RestedArrow + `RXPGuides`** | **Curated RestedXP guides** — `BATCH` / `LINEAR` + side-quest coords & prereq auditing via the built-in DB *(or external `QuestieDB` if also installed)* | Via RXP *(+ `/ra zone` anytime)* | Yes | Yes *(via `HereBeDragons-2.0`)* | Yes |
+
+> [!TIP]
+> You only need **RestedArrow** to get a working cross-zone 3D arrow and dynamic zone router on WoW Forever. Add standalone **`QuestieDB`** if you want the newest quest/spawn fixes between RestedArrow releases, and add **`RXPGuides`** if you want authored RestedXP chapters (`BATCH` / `LINEAR`).
+
+### Optional Companion Addons (`## OptionalDeps`)
 
 | Addon | Status | Role |
 | :--- | :---: | :--- |
-| **`QuestieDB`** *(or **`Questie`**)* | **Recommended** | Powers standalone **Dynamic Zone Auto-Router** pickup discovery, quest-log objective/finisher coordinates, prerequisite chain auditing, levels, class/dungeon/profession/event filters, and Catch-Up NPC waypoints. (`Questie` also supplies `HereBeDragons-2.0`.) |
-| **`RXPGuides`** | **Optional** | Supplies authored RestedXP leveling routes (`_G.RXP`) and `HereBeDragons-2.0` when installed. Not required to load or run RestedArrow. |
-| **`TomTom` / `HereBeDragons-2.0`** | Optional | Any addon registering `HereBeDragons-2.0` in `LibStub` (`Questie`, `RXPGuides`, `TomTom`) unlocks seamless cross-zone continent arrows and projection; otherwise RestedArrow automatically uses Blizzard's `C_Map` API for same-zone routing. |
-| **`InFlight` / `FollowTheArrow`** | Optional (TOC only) | Listed in `OptionalDeps` for load-order compatibility. |
+| **`QuestieDB`** | Optional | When installed, RestedArrow skips initializing its private embedded snapshot (`Libs/QuestieDB/`) and reads your external `QuestieDB` instead—ideal for getting fresh WoW Forever quest hotfixes automatically and avoiding duplicate data if you already use `Questie`. |
+| **`Questie`** | Optional | Supported alongside `QuestieDB` (v12+) or directly on legacy Questie (`< v12`, useful on Classic Era realms). Not required for arrows or map pins. |
+| **`RXPGuides`** | Optional | Supplies authored RestedXP leveling routes (`_G.RXP`) enabling `BATCH` / `LINEAR` modes, plus `HereBeDragons-2.0`. Not required if you prefer standalone `ZONE` / `LOG` routing. |
+| **`TomTom`** *(or any `HereBeDragons-2.0` provider)* | Optional | When present in `LibStub`, RestedArrow upgrades from its built-in `Core/WorldMapMath.lua` cross-zone bridge to `HereBeDragons-2.0` automatically. |
+| **`InFlight` / `FollowTheArrow`** | Optional (load order) | Listed in `OptionalDeps` only for clean load-order compatibility. |
 
 ---
 
@@ -129,7 +146,7 @@ Install directly from the `main` branch using either method below.
    ```text
    <WoW Directory>/_forever_/Interface/AddOns/RestedArrow/RestedArrow.toc
    ```
-4. Launch World of Warcraft: Forever (or run `/reload`) and enable **RestedArrow** (plus **QuestieDB** / **Questie** recommended, and **RXPGuides** if you want to use RestedXP chapters).
+4. Launch **World of Warcraft: Forever** (fully restart the game if WoW was already open so new `.tga` arrow textures load) and enable **RestedArrow**. No other addons are required (optional `QuestieDB` and `RXPGuides` are picked up automatically if enabled).
 
 ### Option 2 — Clone with Git
 > **SHA-256 repository note:** `JOCHANGY/BrokenArrow` uses Git's `sha256` object format. Use **Git 2.29+** (Git for Windows `2.56+` works out of the box).
@@ -139,11 +156,13 @@ git clone https://github.com/JOCHANGY/BrokenArrow.git "<WoW Directory>/_forever_
 ```
 
 ### Verify Your Setup
-Run `/ra status` in-game. Example standalone output:
+Run `/ra status` in-game. Example zero-dependency standalone output:
 ```text
-RestedArrow: v1.1.0 | RXPGuides: Not installed (standalone) | QuestieDB: LibQuestieDB (loaded) | Source: auto | Route: smart
-Active: Auto: Elwynn Forest (5 stops, 8 quests, 24% progress) | HBD: OK
+RestedArrow: v1.2.0 | RXPGuides: Not installed (standalone) | QuestieDB: Built-in Forever DB (zones OK) | Source: auto | Route: smart
+Active: Auto: Elwynn Forest (5 stops, 8 quests, 24% progress) | HBD: Built-in
+Arrow: enabled=ON | shown | state=ARROW | wp=map 1429 (48.2, 42.9) | pos=TOP(0,-110)
 ```
+If standalone `QuestieDB` is also enabled, it shows `LibQuestieDB (baked, zones OK)` instead of `Built-in Forever DB (zones OK)`.
 
 ---
 
@@ -268,7 +287,10 @@ RestedArrow/
 ## Troubleshooting
 
 - **Addon does not show up in WoW's AddOns list:** Confirm the folder is named `RestedArrow` (not `BrokenArrow` or `BrokenArrow-main`) and directly contains `RestedArrow.toc`.
-- **Dynamic Zone Auto-Router isn't listing unaccepted pickups:** Verify **QuestieDB** or **Questie** is enabled in AddOns, then check `/ra status` for a connected `QuestieDB` backend. Without `QuestieDB`, it automatically falls back to routing your active Quest Log.
+- **Arrow only shows `MANUAL STEP` (`wp=none`):** Run `/ra status` and confirm `QuestieDB` shows **`Built-in Forever DB (zones OK)`** or **`LibQuestieDB (baked, zones OK)`** (or `Questie (legacy)`). If it says `Not loaded`, make sure the full `Libs/QuestieDB/` folder and updated `RestedArrow.toc` were extracted cleanly and restart WoW (or run `/ra sync`). Individual brand-new custom quests not yet present in the bundled v1.1.12 snapshot may also display `MANUAL STEP` until you update `QuestieDB` / `RestedArrow`.
+- **Subtitle toggle button shows `ZONE` / `LOG` instead of `BATCH` / `LINEAR`:** This is expected when `RXPGuides` isn't installed (or when you've switched `/ra source` to `zone` or `questlog`). `BATCH` / `LINEAR` only applies to RestedXP chapters; standalone mode always uses Smart Batch ordering and switches the pill to toggle between Zone Auto and Quest Log routing.
+- **Arrow frame is completely invisible or blank:** Run `/ra arrow` to verify it is enabled, click **Center Arrow Position** in **`/ra settings` → 3D Arrow**, and fully restart WoW if you extracted the addon while the game was already open (new `.tga` textures do not load on `/reload`).
+- **Dynamic Zone Auto-Router isn't listing unaccepted pickups:** Verify **QuestieDB** or **Questie** is enabled in AddOns, then check `/ra status` for a connected `QuestieDB` backend (`zones OK`). Without `QuestieDB`, it automatically falls back to your active Quest Log.
 - **Arrow says `OTHER ZONE` instead of pointing cross-zone:** Install any addon providing `HereBeDragons-2.0` (`Questie`, `RXPGuides`, or `TomTom`). Same-zone arrows and map overlays always work via `C_Map`.
 - **World Map pins/arrows obscured by another map addon:** Open your World Map, run `/ra mapdebug`, and include that line in a bug report.
 - **Paid / imported RestedXP guides don't appear in `/ra pick`:** Import them inside `RXPGuides` first (`/ra rxp` temporarily reveals its UI), then click **Rescan RXP Guides** in **`/ra settings` → RestedXP**.
@@ -295,4 +317,6 @@ Open an issue at https://github.com/JOCHANGY/BrokenArrow/issues and include:
 
 ## License
 
-No license file is currently included in this repository. All rights reserved until a license is added.
+This project is licensed under the **GNU General Public License v3.0** — see [LICENSE](LICENSE).
+
+RestedArrow embeds a trimmed, private data snapshot and baked reader from **QuestieDB v1.1.12** inside `Libs/QuestieDB/` (excluding Questie's name branding and icon/logo assets, which are not covered by the license). See [Libs/QuestieDB/LICENSE.md](Libs/QuestieDB/LICENSE.md) for upstream QuestieDB / Questie contributor attributions, GPLv3 consent list, and historical contributor licensing notice.

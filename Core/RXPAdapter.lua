@@ -3,7 +3,7 @@ local _, RA = ...
 RA.RXPAdapter = {}
 local Adapter = RA.RXPAdapter
 
-local HBD = LibStub and LibStub("HereBeDragons-2.0", true)
+local HBD = (LibStub and LibStub("HereBeDragons-2.0", true)) or RA.WorldMapMath
 RA.HBD = HBD
 
 local catalog = {}        -- array of metadata summaries

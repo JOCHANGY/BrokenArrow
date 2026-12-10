@@ -650,7 +650,9 @@ function S:UpdateDiagnostics()
     local qdb = RA.QuestDBBridge:IsAvailable()
         and ("|cff4ade80Connected|r (" .. tostring(RA.QuestDBBridge:GetBackendLabel()) .. ")")
         or "|cfffacc15Not installed|r (enable QuestieDB for zone auto-routing & prereq audits)"
-    local hbd = RA.HBD and "|cff4ade80Loaded|r" or "|cff94a3b8C_Map same-zone fallback|r"
+    local hbd = RA.HBD
+        and (RA.HBD.isBuiltin and "|cff4fd1c5Built-in|r (C_Map / UnitPosition cross-zone)" or "|cff4ade80Loaded|r")
+        or "|cff94a3b8C_Map same-zone fallback|r"
     pane.infoFS:SetText(string.format(
         "RestedXP Guides (Optional): %s\nQuestieDB Enrichment: %s\nHereBeDragons-2.0: %s",
         rxpLine, qdb, hbd

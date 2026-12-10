@@ -16,6 +16,7 @@ local legacyZoneDBUsesSelf = nil
 local dungeonZones
 local questXPDB
 local available = false
+local usingEmbedded = false
 
 -- Soft per-quest memo so hot loops stay O(1)
 local infoCache = {}
@@ -119,50 +120,59 @@ local function LoadZoneIntMap(zoneDB, baseKey, overrideKey)
     return (okBase or okOver) and out or nil
 end
 
+local function AttachLibQuestieDB(lib, isEmbedded)
+    libQDB = lib
+    usingEmbedded = isEmbedded == true
+    questEntity = libQDB.Quest
+    npcEntity = libQDB.Npc
+    objectEntity = libQDB.Object
+    itemEntity = libQDB.Item
+    available = true
+
+    if libQDB.Support and type(libQDB.Support.Get) == "function" then
+        local ok, zoneDB = pcall(libQDB.Support.Get, "ZoneDB")
+        if ok and type(zoneDB) == "table" then
+            -- QuestieDB v1.1+ stores ZoneDB lookup maps as serialized "return { ... }" strings
+            areaToUiMap = LoadZoneIntMap(zoneDB, "areaIdToUiMapId", "areaIdToUiMapIdOverride")
+            subZoneToParent = LoadZoneIntMap(zoneDB, "subZoneToParentZone", "subZoneToParentZoneOverride")
+            if not areaToUiMap and type(zoneDB.GetUiMapIdByAreaId) == "function" then
+                legacyZoneDB = zoneDB
+                legacyZoneDBChecked = true
+                legacyZoneDBUsesSelf = nil
+            end
+            if zoneDB.private and type(zoneDB.private.dungeons) == "table" then
+                dungeonZones = zoneDB.private.dungeons
+            elseif type(zoneDB.dungeons) == "table" then
+                dungeonZones = zoneDB.dungeons
+            end
+        end
+        local okXP, qxp = pcall(libQDB.Support.Get, "QuestXP")
+        if okXP and type(qxp) == "table" and type(qxp.db) == "table" then
+            questXPDB = qxp.db
+        end
+    end
+    RA:Debug("QuestDBBridge connected to %s (%s)",
+        usingEmbedded and "embedded Forever DB" or "external LibQuestieDB",
+        tostring(libQDB.readMode or "unknown"))
+end
+
 function QDB:Initialize()
-    libQDB = nil
+    local extLib = nil
+    usingEmbedded = false
     if type(_G.GetLibQuestieDB) == "function" then
         local okLib, lib = pcall(_G.GetLibQuestieDB, 6, RA.ADDON_NAME)
         if not (okLib and type(lib) == "table") then
             okLib, lib = pcall(_G.GetLibQuestieDB, 5, RA.ADDON_NAME)
         end
         if okLib and type(lib) == "table" then
-            libQDB = lib
+            extLib = lib
         end
     end
-    if not libQDB then
-        libQDB = _G.LibQuestieDB
+    if not extLib then
+        extLib = _G.LibQuestieDB
     end
-    if type(libQDB) == "table" and libQDB.Quest and type(libQDB.Quest.Get) == "function" then
-        questEntity = libQDB.Quest
-        npcEntity = libQDB.Npc
-        objectEntity = libQDB.Object
-        itemEntity = libQDB.Item
-        available = true
-
-        if libQDB.Support and type(libQDB.Support.Get) == "function" then
-            local ok, zoneDB = pcall(libQDB.Support.Get, "ZoneDB")
-            if ok and type(zoneDB) == "table" then
-                -- QuestieDB v1.1+ stores ZoneDB lookup maps as serialized "return { ... }" strings
-                areaToUiMap = LoadZoneIntMap(zoneDB, "areaIdToUiMapId", "areaIdToUiMapIdOverride")
-                subZoneToParent = LoadZoneIntMap(zoneDB, "subZoneToParentZone", "subZoneToParentZoneOverride")
-                if not areaToUiMap and type(zoneDB.GetUiMapIdByAreaId) == "function" then
-                    legacyZoneDB = zoneDB
-                    legacyZoneDBChecked = true
-                    legacyZoneDBUsesSelf = nil
-                end
-                if zoneDB.private and type(zoneDB.private.dungeons) == "table" then
-                    dungeonZones = zoneDB.private.dungeons
-                elseif type(zoneDB.dungeons) == "table" then
-                    dungeonZones = zoneDB.dungeons
-                end
-            end
-            local okXP, qxp = pcall(libQDB.Support.Get, "QuestXP")
-            if okXP and type(qxp) == "table" and type(qxp.db) == "table" then
-                questXPDB = qxp.db
-            end
-        end
-        RA:Debug("QuestDBBridge connected to LibQuestieDB (%s)", tostring(libQDB.readMode or "unknown"))
+    if type(extLib) == "table" and extLib.Quest and type(extLib.Quest.Get) == "function" then
+        AttachLibQuestieDB(extLib, false)
     elseif type(_G.QuestDB) == "table" and type(_G.QuestDB.Get) == "function" then
         questEntity = _G.QuestDB
         npcEntity = _G.NpcDB
@@ -203,6 +213,8 @@ function QDB:Initialize()
             available = true
             RA:Debug("QuestDBBridge connected to legacy QuestieDB module")
         end
+    elseif type(RA.EmbeddedQuestieDB) == "table" and RA.EmbeddedQuestieDB.Quest and type(RA.EmbeddedQuestieDB.Quest.Get) == "function" then
+        AttachLibQuestieDB(RA.EmbeddedQuestieDB, true)
     else
         available = false
         RA:Debug("QuestDBBridge: QuestieDB not loaded; using route graph & live API fallback")
@@ -210,7 +222,7 @@ function QDB:Initialize()
 end
 
 function QDB:IsAvailable()
-    if not available and (_G.GetLibQuestieDB or _G.LibQuestieDB or _G.QuestDB or _G.QuestieLoader) then
+    if not available and (_G.GetLibQuestieDB or _G.LibQuestieDB or _G.QuestDB or _G.QuestieLoader or RA.EmbeddedQuestieDB) then
         self:Initialize()
     end
     return available
@@ -220,6 +232,9 @@ function QDB:GetBackendLabel()
     if not self:IsAvailable() then return "Not loaded" end
     if libQDB then
         local zTag = areaToUiMap and "zones OK" or "no zone map"
+        if usingEmbedded then
+            return "Built-in Forever DB (" .. zTag .. ")"
+        end
         return "LibQuestieDB (" .. tostring(libQDB.readMode or "loaded") .. ", " .. zTag .. ")"
     elseif legacyQuestieDB then
         return "Questie (legacy)"
