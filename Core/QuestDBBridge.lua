@@ -9,6 +9,7 @@ local npcEntity
 local objectEntity
 local itemEntity
 local areaToUiMap
+local subZoneToParent
 local legacyZoneDB
 local legacyZoneDBChecked = false
 local legacyZoneDBUsesSelf = nil
@@ -75,8 +76,63 @@ local CLASS_ID_BY_FILE = {
     DEATHKNIGHT = 6, SHAMAN = 7, MAGE = 8, WARLOCK = 9, MONK = 10, DRUID = 11,
 }
 
+local function DecodeIntMapInto(raw, dst)
+    if type(raw) == "table" then
+        local any = false
+        for k, v in pairs(raw) do
+            local nk, nv = tonumber(k), tonumber(v)
+            if nk and nv then
+                dst[nk] = nv
+                any = true
+            end
+        end
+        return any
+    elseif type(raw) == "string" then
+        local any = false
+        for line in raw:gmatch("[^\r\n]+") do
+            local k, v = line:match("^%s*%[(%-?%d+)%]%s*=%s*(%-?%d+)")
+            if k and v then
+                dst[tonumber(k)] = tonumber(v)
+                any = true
+            end
+        end
+        if not any then
+            local stripped = raw:gsub("%-%-[^\r\n]*", "")
+            for k, v in stripped:gmatch("%[(%-?%d+)%]%s*=%s*(%-?%d+)") do
+                dst[tonumber(k)] = tonumber(v)
+                any = true
+            end
+        end
+        return any
+    end
+    return false
+end
+
+local function LoadZoneIntMap(zoneDB, baseKey, overrideKey)
+    local zp = type(zoneDB.private) == "table" and zoneDB.private or nil
+    local baseRaw = (zp and zp[baseKey]) or zoneDB[baseKey]
+    local overRaw = (zp and zp[overrideKey]) or zoneDB[overrideKey]
+    if baseRaw == nil and overRaw == nil then return nil end
+    local out = {}
+    local okBase = DecodeIntMapInto(baseRaw, out)
+    local okOver = DecodeIntMapInto(overRaw, out)
+    return (okBase or okOver) and out or nil
+end
+
 function QDB:Initialize()
-    libQDB = _G.LibQuestieDB
+    libQDB = nil
+    if type(_G.GetLibQuestieDB) == "function" then
+        local okLib, lib = pcall(_G.GetLibQuestieDB, 6, RA.ADDON_NAME)
+        if not (okLib and type(lib) == "table") then
+            okLib, lib = pcall(_G.GetLibQuestieDB, 5, RA.ADDON_NAME)
+        end
+        if okLib and type(lib) == "table" then
+            libQDB = lib
+        end
+    end
+    if not libQDB then
+        libQDB = _G.LibQuestieDB
+    end
     if type(libQDB) == "table" and libQDB.Quest and type(libQDB.Quest.Get) == "function" then
         questEntity = libQDB.Quest
         npcEntity = libQDB.Npc
@@ -87,11 +143,9 @@ function QDB:Initialize()
         if libQDB.Support and type(libQDB.Support.Get) == "function" then
             local ok, zoneDB = pcall(libQDB.Support.Get, "ZoneDB")
             if ok and type(zoneDB) == "table" then
-                if zoneDB.private and type(zoneDB.private.areaIdToUiMapId) == "table" then
-                    areaToUiMap = zoneDB.private.areaIdToUiMapId
-                elseif type(zoneDB.areaIdToUiMapId) == "table" then
-                    areaToUiMap = zoneDB.areaIdToUiMapId
-                end
+                -- QuestieDB v1.1+ stores ZoneDB lookup maps as serialized "return { ... }" strings
+                areaToUiMap = LoadZoneIntMap(zoneDB, "areaIdToUiMapId", "areaIdToUiMapIdOverride")
+                subZoneToParent = LoadZoneIntMap(zoneDB, "subZoneToParentZone", "subZoneToParentZoneOverride")
                 if not areaToUiMap and type(zoneDB.GetUiMapIdByAreaId) == "function" then
                     legacyZoneDB = zoneDB
                     legacyZoneDBChecked = true
@@ -156,7 +210,7 @@ function QDB:Initialize()
 end
 
 function QDB:IsAvailable()
-    if not available and (_G.LibQuestieDB or _G.QuestDB or _G.QuestieLoader) then
+    if not available and (_G.GetLibQuestieDB or _G.LibQuestieDB or _G.QuestDB or _G.QuestieLoader) then
         self:Initialize()
     end
     return available
@@ -165,7 +219,8 @@ end
 function QDB:GetBackendLabel()
     if not self:IsAvailable() then return "Not loaded" end
     if libQDB then
-        return "LibQuestieDB (" .. tostring(libQDB.readMode or "loaded") .. ")"
+        local zTag = areaToUiMap and "zones OK" or "no zone map"
+        return "LibQuestieDB (" .. tostring(libQDB.readMode or "loaded") .. ", " .. zTag .. ")"
     elseif legacyQuestieDB then
         return "Questie (legacy)"
     end
@@ -182,8 +237,24 @@ end
 function QDB:AreaToUiMapID(areaId)
     areaId = tonumber(areaId)
     if not areaId or areaId <= 0 then return nil end
-    if areaToUiMap and areaToUiMap[areaId] then
-        return areaToUiMap[areaId]
+    if areaToUiMap then
+        local direct = areaToUiMap[areaId]
+        if direct ~= nil then
+            return direct > 0 and direct or nil
+        end
+        if subZoneToParent then
+            local cur = areaId
+            for _ = 1, 4 do
+                local parent = subZoneToParent[cur]
+                if not parent or parent == cur then break end
+                local mapped = areaToUiMap[parent]
+                if mapped ~= nil then
+                    areaToUiMap[areaId] = mapped
+                    return mapped > 0 and mapped or nil
+                end
+                cur = parent
+            end
+        end
     end
     -- Try Questie ZoneDB module if Questie is loaded (memoized so bulk indexing stays fast)
     if not legacyZoneDBChecked then
