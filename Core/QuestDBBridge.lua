@@ -11,6 +11,7 @@ local itemEntity
 local areaToUiMap
 local legacyZoneDB
 local legacyZoneDBChecked = false
+local legacyZoneDBUsesSelf = nil
 local dungeonZones
 local questXPDB
 local available = false
@@ -26,7 +27,15 @@ local zoneIndexBuilding = false
 local zoneIndexDone = 0
 local zoneIndexTotal = 0
 local zoneIndexCallbacks = {}
+local zoneIndexRetries = 0
+local MAX_ZONE_INDEX_RETRIES = 12
 local legacyQuestieDB = nil
+
+local function IsLegacyDBReady()
+    if not legacyQuestieDB then return true end
+    local src = legacyQuestieDB.QuestPointers or legacyQuestieDB.questData
+    return type(src) == "table" and next(src) ~= nil
+end
 
 local REPEATABLE_FLAG = 1 -- specialFlags bit 0 = repeatable in Questie/CMaNGOS schema
 
@@ -82,6 +91,11 @@ function QDB:Initialize()
                     areaToUiMap = zoneDB.private.areaIdToUiMapId
                 elseif type(zoneDB.areaIdToUiMapId) == "table" then
                     areaToUiMap = zoneDB.areaIdToUiMapId
+                end
+                if not areaToUiMap and type(zoneDB.GetUiMapIdByAreaId) == "function" then
+                    legacyZoneDB = zoneDB
+                    legacyZoneDBChecked = true
+                    legacyZoneDBUsesSelf = nil
                 end
                 if zoneDB.private and type(zoneDB.private.dungeons) == "table" then
                     dungeonZones = zoneDB.private.dungeons
@@ -182,7 +196,19 @@ function QDB:AreaToUiMapID(areaId)
         end
     end
     if legacyZoneDB then
-        local ok2, mapId = pcall(legacyZoneDB.GetUiMapIdByAreaId, areaId)
+        local ok2, mapId
+        if legacyZoneDBUsesSelf ~= false then
+            ok2, mapId = pcall(legacyZoneDB.GetUiMapIdByAreaId, legacyZoneDB, areaId)
+            if ok2 and type(mapId) == "number" and mapId > 0 then
+                legacyZoneDBUsesSelf = true
+            end
+        end
+        if legacyZoneDBUsesSelf ~= true and not (ok2 and type(mapId) == "number" and mapId > 0) then
+            ok2, mapId = pcall(legacyZoneDB.GetUiMapIdByAreaId, areaId)
+            if ok2 and type(mapId) == "number" and mapId > 0 then
+                legacyZoneDBUsesSelf = false
+            end
+        end
         if ok2 and type(mapId) == "number" and mapId > 0 then
             areaToUiMap = areaToUiMap or {}
             areaToUiMap[areaId] = mapId
@@ -201,7 +227,7 @@ function QDB:GetQuestInfo(questId)
         return cached ~= false and cached or nil
     end
 
-    if not self:IsAvailable() then
+    if not self:IsAvailable() or not IsLegacyDBReady() then
         return nil
     end
 
@@ -413,7 +439,7 @@ end
 
 function QDB:GetStarterLocation(questId, preferMapID, refX, refY)
     questId = tonumber(questId)
-    if not questId or questId <= 0 or not self:IsAvailable() then return nil end
+    if not questId or questId <= 0 or not self:IsAvailable() or not IsLegacyDBReady() then return nil end
 
     if not preferMapID then
         local cached = starterCache[questId]
@@ -505,7 +531,7 @@ end
 
 function QDB:GetFinisherLocation(questId, preferMapID, refX, refY)
     questId = tonumber(questId)
-    if not questId or questId <= 0 or not self:IsAvailable() then return nil end
+    if not questId or questId <= 0 or not self:IsAvailable() or not IsLegacyDBReady() then return nil end
 
     local finishedBy = SafeGet(questEntity, questId, "finishedBy")
     if type(finishedBy) ~= "table" then return nil end
@@ -724,7 +750,7 @@ end
 
 function QDB:GetObjectiveLocations(questId, preferMapID, refX, refY)
     questId = tonumber(questId)
-    if not questId or questId <= 0 or not self:IsAvailable() then return nil end
+    if not questId or questId <= 0 or not self:IsAvailable() or not IsLegacyDBReady() then return nil end
 
     local raw = ResolveObjectiveRaw(self, questId)
     if not raw then return nil end
@@ -808,7 +834,7 @@ end
 
 function QDB:GetObjectiveCandidateClusters(questId, preferMapID, maxClusters, clusterRadiusPct)
     questId = tonumber(questId)
-    if not questId or questId <= 0 or not self:IsAvailable() then return nil end
+    if not questId or questId <= 0 or not self:IsAvailable() or not IsLegacyDBReady() then return nil end
     maxClusters = maxClusters or 5
     clusterRadiusPct = clusterRadiusPct or 6.5
 
@@ -1064,6 +1090,17 @@ function QDB:EnsureZoneIndexAsync(onDone)
 
     local allIds = CollectAllQuestIds()
     if not allIds or #allIds == 0 then
+        if zoneIndexRetries < MAX_ZONE_INDEX_RETRIES then
+            zoneIndexRetries = zoneIndexRetries + 1
+            zoneIndexBuilding = true
+            C_Timer.After(1.0, function()
+                if not zoneIndexBuilding or zoneIndexReady then return end
+                zoneIndexBuilding = false
+                self:EnsureZoneIndexAsync(nil)
+            end)
+            return true
+        end
+        zoneIndexBuilding = false
         zoneIndexReady = true
         zoneIndexDone = 0
         zoneIndexTotal = 0
@@ -1071,6 +1108,15 @@ function QDB:EnsureZoneIndexAsync(onDone)
         zoneIndexCallbacks = {}
         for i = 1, #cbs do pcall(cbs[i]) end
         return false
+    end
+
+    if zoneIndexRetries > 0 then
+        -- Discard any negative lookup entries cached while QuestieDB was still compiling
+        wipe(infoCache)
+        wipe(starterCache)
+        wipe(objectiveCache)
+        wipe(objectiveClustersCache)
+        zoneIndexRetries = 0
     end
 
     wipe(zoneIndex)
@@ -1177,4 +1223,5 @@ function QDB:ClearCache()
     zoneIndexBuilding = false
     zoneIndexDone = 0
     zoneIndexTotal = 0
+    zoneIndexRetries = 0
 end

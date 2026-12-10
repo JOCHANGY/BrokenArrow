@@ -14,6 +14,7 @@ local elapsedAcc = 0
 local mapSizeCache = {}
 local lastPlayerX, lastPlayerY, lastSpeedSampleTime = nil, nil, nil
 local smoothedSpeed = 7.0 -- baseline WoW run speed in yd/s
+local lastArrowState = "INIT"
 
 local function NormalizeAngle(rad)
     return ((rad + math.pi) % TWO_PI) - math.pi
@@ -49,6 +50,28 @@ local function GetMapSizeYards(mapID)
         if w and h and w > 0 and h > 0 then
             mapSizeCache[mapID] = { w, h }
             return w, h
+        end
+    end
+    if C_Map and C_Map.GetWorldPosFromMapPos then
+        local mk = _G.CreateVector2D
+        local ok0, c0, p00 = pcall(C_Map.GetWorldPosFromMapPos, mapID, mk and mk(0, 0) or { x = 0, y = 0 })
+        local ok1, c1, p10 = pcall(C_Map.GetWorldPosFromMapPos, mapID, mk and mk(1, 0) or { x = 1, y = 0 })
+        local ok2, c2, p01 = pcall(C_Map.GetWorldPosFromMapPos, mapID, mk and mk(0, 1) or { x = 0, y = 1 })
+        if ok0 and ok1 and ok2 and p00 and p10 and p01 and c0 == c1 and c0 == c2 then
+            local x0, y0 = p00:GetXY()
+            local x1, y1 = p10:GetXY()
+            local x2, y2 = p01:GetXY()
+            x0, y0 = RA:SafeNum(x0), RA:SafeNum(y0)
+            x1, y1 = RA:SafeNum(x1), RA:SafeNum(y1)
+            x2, y2 = RA:SafeNum(x2), RA:SafeNum(y2)
+            if x0 and y0 and x1 and y1 and x2 and y2 then
+                local w = math.sqrt((x1 - x0) ^ 2 + (y1 - y0) ^ 2)
+                local h = math.sqrt((x2 - x0) ^ 2 + (y2 - y0) ^ 2)
+                if w > 0 and h > 0 then
+                    mapSizeCache[mapID] = { w, h }
+                    return w, h
+                end
+            end
         end
     end
     return nil, nil
@@ -103,12 +126,15 @@ local function ComputeVectorToWaypoint(wp)
         local curMap = RA:SafeNum(C_Map.GetBestMapForUnit("player"))
         if not curMap then return nil, nil, "UNAVAILABLE" end
 
-        local pos = C_Map.GetPlayerMapPosition(wp.mapID, "player")
-        if pos then
+        local okPos, pos = pcall(C_Map.GetPlayerMapPosition, wp.mapID, "player")
+        if okPos and pos then
             local px, py = pos:GetXY()
             px, py = RA:SafeNum(px), RA:SafeNum(py)
             if px and py then
                 local w, h = GetMapSizeYards(wp.mapID)
+                if (not w or not h) and wp.mapID == curMap then
+                    w, h = 3000, 2000
+                end
                 if w and h then
                     local dx = (wp.x / 100 - px) * w
                     local dy = (py - wp.y / 100) * h
@@ -125,6 +151,7 @@ local function ComputeVectorToWaypoint(wp)
 end
 
 local function SetStatusBadge(text, color)
+    lastArrowState = "BADGE:" .. tostring(text)
     frame.arrowTex:Hide()
     frame.downTex:Hide()
     frame.statusPill:Show()
@@ -171,6 +198,7 @@ end
 local function UpdateArrowTick(dt)
     local cfg = RA.db and RA.db.profile and RA.db.profile.arrow
     if not (cfg and cfg.enabled) then
+        lastArrowState = "DISABLED"
         frame:Hide()
         return
     end
@@ -178,6 +206,7 @@ local function UpdateArrowTick(dt)
     local guide = RA.SyncEngine:GetActiveGuide()
     local step, state, isCatchUp = RA.SyncEngine:GetCurrentStep()
     if not guide then
+        lastArrowState = "NO_GUIDE"
         frame:Hide()
         return
     end
@@ -185,6 +214,7 @@ local function UpdateArrowTick(dt)
     local inInst, instType = false, "none"
     if _G.IsInInstance then inInst, instType = _G.IsInInstance() end
     if cfg.hideInInstance and inInst and instType ~= "scenario" and instType ~= "none" then
+        lastArrowState = "HIDDEN_INSTANCE"
         frame:Hide()
         return
     end
@@ -208,6 +238,7 @@ local function UpdateArrowTick(dt)
             frame.titleText:SetText(cfg.showTitle and guide.name or "")
             return
         end
+        lastArrowState = "NO_STEP"
         frame:Hide()
         return
     end
@@ -309,6 +340,7 @@ local function UpdateArrowTick(dt)
             RA.SyncEngine:MarkWaypointArrived(step)
         end
 
+        lastArrowState = "ARRIVED"
         frame.statusPill:Hide()
         frame.arrowTex:Hide()
         frame.downTex:Show()
@@ -334,6 +366,7 @@ local function UpdateArrowTick(dt)
         return
     end
 
+    lastArrowState = "ARROW"
     local delta = NormalizeAngle(angle - facing)
     frame.statusPill:Hide()
     frame.downTex:Hide()
@@ -522,6 +555,22 @@ function GA:ApplyScale()
     if not frame then return end
     local s = RA:Clamp(tonumber(RA.db.profile.arrow.scale) or 1.0, 0.5, 2.0)
     frame:SetScale(s)
+end
+
+function GA:GetStatusSummary()
+    local enabled = RA.db and RA.db.profile and RA.db.profile.arrow and RA.db.profile.arrow.enabled and "ON" or "OFF"
+    if not frame then
+        return "enabled=" .. enabled .. " | frame=nil"
+    end
+    local shown = frame:IsShown() and "shown" or "hidden"
+    local pt, _, _, x, y = frame:GetPoint(1)
+    local posStr = pt and string.format("%s(%d,%d)", pt, math.floor((x or 0) + 0.5), math.floor((y or 0) + 0.5)) or "unanchored"
+    local step, state = RA.SyncEngine and RA.SyncEngine:GetCurrentStep()
+    local wp = step and RA.SyncEngine:GetActiveWaypointForStep(step, state) or nil
+    local wpStr = (wp and wp.mapID and wp.x and wp.y)
+        and string.format("map %d (%.1f, %.1f)", wp.mapID, wp.x, wp.y)
+        or "none"
+    return string.format("enabled=%s | %s | state=%s | wp=%s | pos=%s", enabled, shown, lastArrowState, wpStr, posStr)
 end
 
 function GA:Refresh()

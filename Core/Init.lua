@@ -254,6 +254,15 @@ local DEFERRED_EVENTS = {
     UNIT_SPELLCAST_SUCCEEDED = true,
 }
 
+local function SafeRefreshCall(fn)
+    local handler = _G.geterrorhandler and _G.geterrorhandler() or nil
+    if handler then
+        xpcall(fn, handler)
+    else
+        fn()
+    end
+end
+
 local function ExecuteRefresh(reason)
     refreshQueued = false
     deferFirstAt, deferLastAt = nil, nil
@@ -267,19 +276,19 @@ local function ExecuteRefresh(reason)
     end
 
     if RA.MainWindow then
-        RA.MainWindow:Refresh()
+        SafeRefreshCall(function() RA.MainWindow:Refresh() end)
     end
 
     if RA.ActionBar then
-        RA.ActionBar:Refresh()
+        SafeRefreshCall(function() RA.ActionBar:Refresh() end)
     end
 
     if RA.GuideArrow then
-        RA.GuideArrow:Refresh()
+        SafeRefreshCall(function() RA.GuideArrow:Refresh() end)
     end
 
     if RA.MapOverlay then
-        RA.MapOverlay:MarkDirty()
+        SafeRefreshCall(function() RA.MapOverlay:MarkDirty() end)
     end
 
     if pendingLevelUpCheck then
@@ -432,17 +441,49 @@ local function FinishBootstrap()
         or (_G.IsAddOnLoaded and _G.IsAddOnLoaded("RXPGuides"))
 
     if not hasRXP then
+        local function IsAddonPresent(name)
+            return (C_AddOns and C_AddOns.IsAddOnLoaded and C_AddOns.IsAddOnLoaded(name))
+                or (_G.IsAddOnLoaded and _G.IsAddOnLoaded(name))
+                or false
+        end
+        local wantQDB = IsAddonPresent("Questie") or IsAddonPresent("QuestieDB")
+        local wantHBD = wantQDB or IsAddonPresent("TomTom")
+        local standaloneAttempts = 0
+        local prevHadQDB = false
+        local function CheckLateStandaloneDeps()
+            standaloneAttempts = standaloneAttempts + 1
+            local gotHBD = false
+            if not RA.HBD and LibStub then
+                RA.HBD = LibStub("HereBeDragons-2.0", true)
+                gotHBD = RA.HBD ~= nil
+            end
+            local hasQDB = (RA.QuestDBBridge and RA.QuestDBBridge:IsAvailable()) == true
+            local gotQDB = hasQDB and not prevHadQDB
+            prevHadQDB = hasQDB
+            if gotQDB and RA.SyncEngine and RA.SyncEngine:GetGuideSource() == "auto"
+                and RA.SyncEngine:GetStandaloneMode() == "questlog" then
+                RA.SyncEngine:LoadStandaloneMode("zone", { announce = false })
+            elseif gotHBD or gotQDB then
+                RA:RequestRefresh("LATE_STANDALONE_DEPS", true)
+            end
+            local stillWaiting = (wantHBD and not RA.HBD) or (wantQDB and not hasQDB)
+            if stillWaiting and standaloneAttempts < 10 then
+                C_Timer.After(0.5, CheckLateStandaloneDeps)
+            end
+        end
         C_Timer.After(0.10, function()
             if not RA.HBD and LibStub then
                 RA.HBD = LibStub("HereBeDragons-2.0", true)
             end
-            if RA.QuestDBBridge then
-                RA.QuestDBBridge:IsAvailable()
-            end
+            prevHadQDB = (RA.QuestDBBridge and RA.QuestDBBridge:IsAvailable()) == true
             if RA.SyncEngine then
                 RA.SyncEngine:OnGuidesAvailable()
             end
             RA:RequestRefresh("BOOT_STANDALONE", true)
+            local stillWaiting = (wantHBD and not RA.HBD) or (wantQDB and not prevHadQDB)
+            if stillWaiting then
+                C_Timer.After(0.5, CheckLateStandaloneDeps)
+            end
         end)
         return
     end

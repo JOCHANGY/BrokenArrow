@@ -35,6 +35,12 @@ local function HandleCommand(msg)
     elseif cmd == "hide" then
         if RA.MainWindow then RA.MainWindow:SetVisible(false) end
     elseif cmd == "sync" then
+        if RA.QuestDBBridge and RA.QuestDBBridge:IsZoneIndexReady() then
+            local _, idxTotal = RA.QuestDBBridge:GetZoneIndexProgress()
+            if (idxTotal or 0) == 0 then
+                RA.QuestDBBridge:ClearCache()
+            end
+        end
         RA.SyncEngine:SmartSyncCurrentGuide(true)
         RA:RequestRefresh("SLASH_SYNC", true)
     elseif cmd == "source" or cmd == "mode" then
@@ -191,6 +197,9 @@ local function HandleCommand(msg)
             ))
         else
             RA:Print("No active guide loaded. Type /ra pick to choose one.")
+        end
+        if RA.GuideArrow and RA.GuideArrow.GetStatusSummary then
+            RA:Print("Arrow: " .. RA.GuideArrow:GetStatusSummary())
         end
     else
         PrintHelp()
